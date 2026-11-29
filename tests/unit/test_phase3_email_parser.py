@@ -114,6 +114,10 @@ def test_worker_logs_duplicate_message_id_skip(monkeypatch, caplog):
         def get_latest_run(self):  # noqa: ANN001
             return self._run
 
+        def get_latest_processed_uid(self) -> int:
+            uid = self._run.last_processed_uid
+            return 0 if uid is None else int(uid)
+
         def reconcile_stale_worker_runs(self, max_age_minutes=1440) -> None:
             return None
 
@@ -367,6 +371,10 @@ def test_worker_processes_new_email_successfully(monkeypatch):
         def get_latest_run(self):  # noqa: ANN001
             return self._run
 
+        def get_latest_processed_uid(self) -> int:
+            uid = self._run.last_processed_uid
+            return 0 if uid is None else int(uid)
+
         def reconcile_stale_worker_runs(self, max_age_minutes=1440) -> None:
             return None
 
@@ -537,6 +545,10 @@ def test_worker_handles_zero_application_emails(monkeypatch, caplog):
 
         def get_latest_run(self):  # noqa: ANN001
             return self._run
+
+        def get_latest_processed_uid(self) -> int:
+            uid = self._run.last_processed_uid
+            return 0 if uid is None else int(uid)
 
         def reconcile_stale_worker_runs(self, max_age_minutes=1440) -> None:
             return None

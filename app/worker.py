@@ -173,12 +173,11 @@ def run(
     try:
         run_repo.reconcile_stale_worker_runs(max_age_minutes=settings.stale_run_ttl_minutes)
         session.commit()
-        latest_run = run_repo.get_latest_run()
-        last_processed_uid = (
-            latest_run.last_processed_uid
-            if latest_run is not None and latest_run.last_processed_uid is not None
-            else 0
-        )
+        # A failed check or a date-window backfill leaves last_processed_uid
+        # null. That row is the newest run, and treating it as the cursor
+        # restarts at UID 1. The next check then takes the newest slice and
+        # never returns for the mail in between.
+        last_processed_uid = run_repo.get_latest_processed_uid()
         backfill_mode = backfill_from is not None
         # Backfill mode is date-window driven; skip UID cursor IMAP lookups.
         cursor_uid = (

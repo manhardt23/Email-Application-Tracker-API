@@ -156,6 +156,7 @@ def _patch_worker_infra(settings=None, *, worker_run=None, create_run=True):
     mock_run_repo = MagicMock()
     mock_run_repo.reconcile_stale_worker_runs.return_value = None
     mock_run_repo.get_latest_run.return_value = None
+    mock_run_repo.get_latest_processed_uid.return_value = 0
     if create_run:
         mock_run_repo.try_create_queued_run.return_value = mock_run_obj
         mock_run_repo.claim_if_queued.return_value = mock_run_obj
@@ -329,6 +330,39 @@ def test_api_email_limit_endpoint_flows_through_to_worker(mock_gs):
     infra["processor"].fetch_emails.assert_called_once_with(
         15,
         since_uid=1,
+        from_date=None,
+        to_date=None,
+    )
+
+
+@patch("app.worker.get_uid_received_date")
+@patch("app.worker.get_settings")
+def test_run_keeps_saved_uid_when_latest_row_has_no_cursor(mock_gs, mock_uid_date):
+    """A newer failed or backfill row has no cursor. Resume after the saved UID.
+
+    Restarting at UID 1 makes the next check take the newest slice and drop
+    every message between the old cursor and that slice.
+    """
+    infra = _patch_worker_infra()
+    mock_gs.return_value = infra["settings"]
+    mock_uid_date.return_value = datetime.now(UTC) - timedelta(days=1)
+    infra["run_repo"].get_latest_processed_uid.return_value = 480
+
+    with patch("app.worker.models"), \
+         patch("app.worker.SessionLocal", return_value=infra["session"]), \
+         patch("app.worker.WorkerRunRepository", return_value=infra["run_repo"]), \
+         patch("app.worker.EmailRepository"), \
+         patch("app.worker.CompanyRepository"), \
+         patch("app.worker.ApplicationRepository"), \
+         patch("app.worker.AnalysisRepository"), \
+         patch("app.worker.build_classifier"), \
+         patch("app.worker.EmailProcessor", return_value=infra["processor"]):
+        result = run()
+
+    assert result == EXIT_OK
+    infra["processor"].fetch_emails.assert_called_once_with(
+        50,
+        since_uid=481,
         from_date=None,
         to_date=None,
     )

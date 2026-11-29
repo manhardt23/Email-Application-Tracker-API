@@ -375,6 +375,31 @@ class TestWorkerRunRepository:
         repo = WorkerRunRepository(session)
         assert repo.get_by_id(9999) is None
 
+    def test_latest_processed_uid_skips_a_newer_run_with_no_cursor(self, session):
+        """A failed check or backfill must not hide the last saved UID."""
+        now = datetime.now(UTC)
+        saved = WorkerRun(
+            status="completed",
+            queued_at=now - timedelta(hours=2),
+            last_processed_uid=480,
+        )
+        failed = WorkerRun(
+            status="failed",
+            queued_at=now - timedelta(minutes=5),
+        )
+        session.add_all([saved, failed])
+        session.commit()
+
+        repo = WorkerRunRepository(session)
+        assert repo.get_latest_run().id == failed.id
+        assert failed.last_processed_uid is None
+        assert repo.get_latest_processed_uid() == 480
+
+    def test_latest_processed_uid_is_zero_when_no_cursor_was_saved(self, session):
+        session.add(WorkerRun(status="failed"))
+        session.commit()
+        assert WorkerRunRepository(session).get_latest_processed_uid() == 0
+
     def test_get_recent_returns_ordered_runs(self, session):
         now = datetime.now(UTC)
         r1 = WorkerRun(status="completed", queued_at=now - timedelta(minutes=10))
