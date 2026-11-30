@@ -18,6 +18,28 @@ class WorkerRunRepository(BaseRepository):
             .first()
         )
 
+    def get_latest_processed_run(self) -> WorkerRun | None:
+        """Newest run that saved a UID cursor.
+
+        A failed check and a date-window backfill leave ``last_processed_uid``
+        null. Those rows are newer than the run that saved the cursor, so
+        reading the latest row restarts the next check at UID 1. The cursor's
+        age is this row's ``finished_at``, not a later failure.
+        """
+        return (
+            self.session.query(WorkerRun)
+            .filter(WorkerRun.last_processed_uid.is_not(None))
+            .order_by(WorkerRun.queued_at.desc(), WorkerRun.id.desc())
+            .first()
+        )
+
+    def get_latest_processed_uid(self) -> int:
+        """Return the newest saved UID cursor, or 0 when none exists."""
+        run = self.get_latest_processed_run()
+        if run is None or run.last_processed_uid is None:
+            return 0
+        return int(run.last_processed_uid)
+
     def reconcile_stale_worker_runs(self, max_age_minutes: int = STALE_WORKER_RUN_MINUTES) -> None:
         """Mark queued/running rows older than max_age_minutes as failed so new jobs can enqueue."""
         threshold = datetime.now(UTC) - timedelta(minutes=max_age_minutes)
