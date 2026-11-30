@@ -5,7 +5,7 @@ from email.message import EmailMessage
 from types import SimpleNamespace
 
 from app.email_client import client
-from app.services.email_service import EmailData
+from app.services.email_service import EmailData, EmailProcessor
 
 
 class _FakeMail:
@@ -291,6 +291,78 @@ def test_fetch_recent_emails_respects_limit(monkeypatch):
     results = client.fetch_recent_emails(limit=3)
 
     assert len(results) == 3
+
+
+def test_processor_keeps_uids_the_fetch_could_not_read(monkeypatch):
+    def _fetch(limit, since_uid=1, failed_uids=None):  # noqa: ANN001
+        assert since_uid == 5
+        failed_uids.append(9)
+        return []
+
+    monkeypatch.setattr("app.services.email_service.fetch_recent_emails", _fetch)
+    processor = EmailProcessor(classifier=object())
+
+    assert processor.fetch_emails(10, since_uid=5) == []
+    assert processor.failed_uids == [9]
+
+
+def test_fetch_recent_emails_records_transient_fetch_failure(monkeypatch):
+    """A timeout on one UID is reported so the cursor can retry it."""
+    raw_by_uid = {
+        str(idx).encode(): _build_email_bytes(
+            message_id=f"<uid-{idx}@example.test>",
+            subject=f"Subject {idx}",
+            sender=f"uid{idx}@example.test",
+            body=f"Body {idx}",
+        )
+        for idx in (1, 2, 3)
+    }
+
+    class _FlakyMail(_FakeMail):
+        def uid(self, command, *args):  # noqa: ANN001
+            if command == "fetch" and args[0] == b"2":
+                raise TimeoutError("timed out")
+            return super().uid(command, *args)
+
+    monkeypatch.setattr(client, "_connect_to_inbox", lambda: _FlakyMail(raw_by_uid))
+    failed: list[int] = []
+
+    results = client.fetch_recent_emails(limit=10, failed_uids=failed)
+
+    assert {item["uid"] for item in results} == {"1", "3"}
+    assert failed == [2]
+
+
+def test_fetch_recent_emails_permanent_fetch_error_is_not_retried(monkeypatch):
+    """A protocol error is not a dropped connection. Retrying it would stall."""
+    raw_by_uid = {
+        b"1": _build_email_bytes(
+            message_id="<kept@example.test>",
+            subject="Kept",
+            sender="kept@example.test",
+            body="Kept body",
+        ),
+        b"2": _build_email_bytes(
+            message_id="<bad@example.test>",
+            subject="Bad",
+            sender="bad@example.test",
+            body="Bad body",
+        ),
+    }
+
+    class _PermanentErrorMail(_FakeMail):
+        def uid(self, command, *args):  # noqa: ANN001
+            if command == "fetch" and args[0] == b"2":
+                raise imaplib.IMAP4.error("BAD command")
+            return super().uid(command, *args)
+
+    monkeypatch.setattr(client, "_connect_to_inbox", lambda: _PermanentErrorMail(raw_by_uid))
+    failed: list[int] = []
+
+    results = client.fetch_recent_emails(limit=10, failed_uids=failed)
+
+    assert [item["uid"] for item in results] == ["1"]
+    assert failed == []
 
 
 def test_fetch_recent_emails_malformed_bytes(monkeypatch):

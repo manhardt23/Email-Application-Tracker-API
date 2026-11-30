@@ -353,7 +353,25 @@ def run(
         emails_fetched = len(processor.email_list)
         applications_found = len(processor.application_emails)
         if not backfill_mode:
-            worker_run.last_processed_uid = highest_uid
+            failed_uids = getattr(processor, "failed_uids", None)
+            if isinstance(failed_uids, list) and failed_uids:
+                # A newer message in this batch was saved. Leaving the cursor
+                # at that UID would skip the one whose fetch timed out.
+                retry_cursor = min(failed_uids) - 1
+                if retry_cursor < cursor_uid:
+                    retry_cursor = cursor_uid
+                logger.warning(
+                    (
+                        "run_id=%s IMAP fetch failed for uid(s)=%s; "
+                        "cursor stays at %d so they are retried"
+                    ),
+                    run_id,
+                    ",".join(str(uid) for uid in sorted(failed_uids)),
+                    retry_cursor,
+                )
+                worker_run.last_processed_uid = retry_cursor
+            else:
+                worker_run.last_processed_uid = highest_uid
         run_repo.complete(worker_run, emails_fetched, applications_found, saved)
         session.commit()
 

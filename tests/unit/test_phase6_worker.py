@@ -418,3 +418,40 @@ def test_run_applies_stage_when_email_date_missing(mock_gs):
     assert stage == "rejected"
     assert when is not None
     assert application.id == 3
+
+
+@patch("app.worker.get_settings")
+def test_run_keeps_cursor_before_a_failed_fetch(mock_gs):
+    """UID 10 is saved, UID 9 timed out. The next check must start at 9, not 11."""
+    infra = _patch_worker_infra()
+    mock_gs.return_value = infra["settings"]
+    saved = SimpleNamespace(
+        uid="10",
+        message_id="<saved@example.com>",
+        date=datetime(2026, 11, 30, tzinfo=UTC),
+        sender="hr@acme.com",
+        subject="Application received",
+        body="Thank you for applying.",
+        is_application=None,
+    )
+    infra["processor"].email_list = [saved]
+    infra["processor"].failed_uids = [9]
+
+    email_repo = MagicMock()
+    email_repo.exists.return_value = False
+    email_repo.create.return_value = SimpleNamespace(id=7)
+
+    with patch("app.worker.models"), \
+         patch("app.worker.SessionLocal", return_value=infra["session"]), \
+         patch("app.worker.WorkerRunRepository", return_value=infra["run_repo"]), \
+         patch("app.worker.EmailRepository", return_value=email_repo), \
+         patch("app.worker.CompanyRepository"), \
+         patch("app.worker.ApplicationRepository"), \
+         patch("app.worker.AnalysisRepository"), \
+         patch("app.worker.build_classifier"), \
+         patch("app.worker.EmailProcessor", return_value=infra["processor"]):
+        result = run()
+
+    assert result == EXIT_OK
+    assert infra["run_obj"].last_processed_uid == 8
+    email_repo.create.assert_called_once()

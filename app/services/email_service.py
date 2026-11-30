@@ -90,6 +90,7 @@ class EmailProcessor:
         self.classifier = classifier
         self.email_list: list[EmailData] = []
         self.application_emails: list[EmailData] = []
+        self.failed_uids: list[int] = []
 
     def fetch_emails(
         self,
@@ -98,14 +99,20 @@ class EmailProcessor:
         from_date: datetime | None = None,
         to_date: datetime | None = None,
     ) -> list[EmailData]:
+        self.failed_uids = []
         if from_date is not None:
             raw_emails = fetch_emails_by_date_range(
                 limit=limit,
                 from_date=from_date,
                 to_date=to_date,
+                failed_uids=self.failed_uids,
             )
         else:
-            raw_emails = fetch_recent_emails(limit, since_uid=since_uid)
+            raw_emails = fetch_recent_emails(
+                limit,
+                since_uid=since_uid,
+                failed_uids=self.failed_uids,
+            )
         self.email_list = [
             EmailData(
                 message_id=raw.get("message_id"),
