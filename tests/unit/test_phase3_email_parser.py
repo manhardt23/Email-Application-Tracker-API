@@ -1,11 +1,11 @@
 import imaplib
 import importlib
-from datetime import datetime
+from datetime import UTC, datetime
 from email.message import EmailMessage
 from types import SimpleNamespace
 
 from app.email_client import client
-from app.services.email_service import EmailData
+from app.services.email_service import EmailData, EmailProcessor
 
 
 class _FakeMail:
@@ -84,6 +84,66 @@ def test_fetch_recent_emails_includes_soft_required_nullable_keys(monkeypatch):
     assert isinstance(parsed["raw_headers"], dict)
 
 
+class _HeaderMail:
+    """IMAP stub whose fetch returns a Date header payload, or no message."""
+
+    def __init__(self, payload: bytes | None) -> None:
+        self._payload = payload
+
+    def uid(self, command, *args):  # noqa: ANN001
+        assert command == "fetch"
+        if self._payload is None:
+            return "OK", [None]
+        header = b"42 (BODY[HEADER.FIELDS (DATE)] {1}"
+        return "OK", [(header, self._payload), b")"]
+
+    def close(self) -> None:
+        return None
+
+    def logout(self) -> None:
+        return None
+
+
+def test_get_uid_received_date_parses_rfc_date(monkeypatch):
+    payload = b"Date: Tue, 26 Nov 2026 11:00:00 +0000\r\n\r\n"
+    monkeypatch.setattr(client, "_connect_to_inbox", lambda timeout=None: _HeaderMail(payload))
+
+    parsed = client.get_uid_received_date(42, timeout=5)
+
+    assert parsed == datetime(2026, 11, 26, 11, 0, tzinfo=UTC)
+
+
+def test_get_uid_received_date_keeps_cursor_when_date_is_iso(monkeypatch):
+    """ISO-8601 is a real Date header parsedate cannot read. Do not raise or reset."""
+    payload = b"Date: 2026-11-26T16:00:00Z\r\n\r\n"
+    monkeypatch.setattr(client, "_connect_to_inbox", lambda timeout=None: _HeaderMail(payload))
+    before = datetime.now(UTC)
+
+    parsed = client.get_uid_received_date(42, timeout=5)
+
+    after = datetime.now(UTC)
+    assert parsed is not None
+    assert before <= parsed <= after
+
+
+def test_get_uid_received_date_keeps_cursor_when_date_missing(monkeypatch):
+    payload = b"Subject: interview\r\n\r\n"
+    monkeypatch.setattr(client, "_connect_to_inbox", lambda timeout=None: _HeaderMail(payload))
+    before = datetime.now(UTC)
+
+    parsed = client.get_uid_received_date(42, timeout=5)
+
+    after = datetime.now(UTC)
+    assert parsed is not None
+    assert before <= parsed <= after
+
+
+def test_get_uid_received_date_none_when_uid_missing(monkeypatch):
+    monkeypatch.setattr(client, "_connect_to_inbox", lambda timeout=None: _HeaderMail(None))
+
+    assert client.get_uid_received_date(42, timeout=5) is None
+
+
 def test_worker_logs_duplicate_message_id_skip(monkeypatch, caplog):
     import logging
 
@@ -113,6 +173,17 @@ def test_worker_logs_duplicate_message_id_skip(monkeypatch, caplog):
 
         def get_latest_run(self):  # noqa: ANN001
             return self._run
+
+        def get_latest_processed_run(self):
+            if self._run.last_processed_uid is None:
+                return None
+            return self._run
+
+        def get_latest_processed_uid(self) -> int:
+            run = self.get_latest_processed_run()
+            if run is None or run.last_processed_uid is None:
+                return 0
+            return int(run.last_processed_uid)
 
         def reconcile_stale_worker_runs(self, max_age_minutes=1440) -> None:
             return None
@@ -293,6 +364,106 @@ def test_fetch_recent_emails_respects_limit(monkeypatch):
     assert len(results) == 3
 
 
+def test_fetch_recent_emails_keeps_oldest_uid_window(monkeypatch):
+    """A short run must not skip the oldest unprocessed UIDs.
+
+    The worker records the highest UID it fetched and resumes after that.
+    Selecting the newest slice would drop every older message in the gap.
+    """
+    raw_by_uid: dict[bytes, bytes] = {}
+    for idx in range(1, 6):
+        raw_by_uid[str(idx).encode()] = _build_email_bytes(
+            message_id=f"<window-{idx}@example.test>",
+            subject=f"Window {idx}",
+            sender=f"window{idx}@example.test",
+            body=f"Body {idx}",
+        )
+
+    fake_mail = _FakeMail(raw_by_uid)
+    monkeypatch.setattr(client, "_connect_to_inbox", lambda: fake_mail)
+
+    results = client.fetch_recent_emails(limit=3, since_uid=1)
+
+    assert [item["uid"] for item in results] == ["3", "2", "1"]
+    assert [item["message_id"] for item in results] == [
+        "<window-3@example.test>",
+        "<window-2@example.test>",
+        "<window-1@example.test>",
+    ]
+
+
+def test_processor_keeps_uids_the_fetch_could_not_read(monkeypatch):
+    def _fetch(limit, since_uid=1, failed_uids=None):  # noqa: ANN001
+        assert since_uid == 5
+        failed_uids.append(9)
+        return []
+
+    monkeypatch.setattr("app.services.email_service.fetch_recent_emails", _fetch)
+    processor = EmailProcessor(classifier=object())
+
+    assert processor.fetch_emails(10, since_uid=5) == []
+    assert processor.failed_uids == [9]
+
+
+def test_fetch_recent_emails_records_transient_fetch_failure(monkeypatch):
+    """A timeout on one UID is reported so the cursor can retry it."""
+    raw_by_uid = {
+        str(idx).encode(): _build_email_bytes(
+            message_id=f"<uid-{idx}@example.test>",
+            subject=f"Subject {idx}",
+            sender=f"uid{idx}@example.test",
+            body=f"Body {idx}",
+        )
+        for idx in (1, 2, 3)
+    }
+
+    class _FlakyMail(_FakeMail):
+        def uid(self, command, *args):  # noqa: ANN001
+            if command == "fetch" and args[0] == b"2":
+                raise TimeoutError("timed out")
+            return super().uid(command, *args)
+
+    monkeypatch.setattr(client, "_connect_to_inbox", lambda: _FlakyMail(raw_by_uid))
+    failed: list[int] = []
+
+    results = client.fetch_recent_emails(limit=10, failed_uids=failed)
+
+    assert {item["uid"] for item in results} == {"1", "3"}
+    assert failed == [2]
+
+
+def test_fetch_recent_emails_permanent_fetch_error_is_not_retried(monkeypatch):
+    """A protocol error is not a dropped connection. Retrying it would stall."""
+    raw_by_uid = {
+        b"1": _build_email_bytes(
+            message_id="<kept@example.test>",
+            subject="Kept",
+            sender="kept@example.test",
+            body="Kept body",
+        ),
+        b"2": _build_email_bytes(
+            message_id="<bad@example.test>",
+            subject="Bad",
+            sender="bad@example.test",
+            body="Bad body",
+        ),
+    }
+
+    class _PermanentErrorMail(_FakeMail):
+        def uid(self, command, *args):  # noqa: ANN001
+            if command == "fetch" and args[0] == b"2":
+                raise imaplib.IMAP4.error("BAD command")
+            return super().uid(command, *args)
+
+    monkeypatch.setattr(client, "_connect_to_inbox", lambda: _PermanentErrorMail(raw_by_uid))
+    failed: list[int] = []
+
+    results = client.fetch_recent_emails(limit=10, failed_uids=failed)
+
+    assert [item["uid"] for item in results] == ["1"]
+    assert failed == []
+
+
 def test_fetch_recent_emails_malformed_bytes(monkeypatch):
     raw_valid = _build_email_bytes(
         message_id="<valid-after-garbage@example.test>",
@@ -366,6 +537,17 @@ def test_worker_processes_new_email_successfully(monkeypatch):
 
         def get_latest_run(self):  # noqa: ANN001
             return self._run
+
+        def get_latest_processed_run(self):
+            if self._run.last_processed_uid is None:
+                return None
+            return self._run
+
+        def get_latest_processed_uid(self) -> int:
+            run = self.get_latest_processed_run()
+            if run is None or run.last_processed_uid is None:
+                return 0
+            return int(run.last_processed_uid)
 
         def reconcile_stale_worker_runs(self, max_age_minutes=1440) -> None:
             return None
@@ -537,6 +719,17 @@ def test_worker_handles_zero_application_emails(monkeypatch, caplog):
 
         def get_latest_run(self):  # noqa: ANN001
             return self._run
+
+        def get_latest_processed_run(self):
+            if self._run.last_processed_uid is None:
+                return None
+            return self._run
+
+        def get_latest_processed_uid(self) -> int:
+            run = self.get_latest_processed_run()
+            if run is None or run.last_processed_uid is None:
+                return 0
+            return int(run.last_processed_uid)
 
         def reconcile_stale_worker_runs(self, max_age_minutes=1440) -> None:
             return None

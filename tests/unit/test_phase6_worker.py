@@ -14,10 +14,12 @@ from unittest.mock import MagicMock, patch
 
 from app.services.worker_runtime import clear_max_emails_override, set_max_emails_override
 from app.worker import (
+    _MISSING_SENDER,
     EXIT_CONFIG,
     EXIT_NO_SLOT,
     EXIT_OK,
     EXIT_PIPELINE,
+    _cursor_recorded_recently,
     _resolve_uid_cursor,
     _validate_config,
     run,
@@ -92,6 +94,88 @@ def test_resolve_uid_cursor_resets_when_tracked_uid_is_stale(mock_latest_uid, mo
     mock_latest_uid.assert_called_once_with(timeout=30)
 
 
+def test_cursor_recorded_recently_ignores_an_old_message_date():
+    """The saved message can be old on the same day the cursor was written."""
+    assert _cursor_recorded_recently(datetime.now(UTC)) is True
+    assert _cursor_recorded_recently(datetime.now(UTC) - timedelta(days=45)) is False
+    # Naive timestamps from SQLite are UTC wall time.
+    assert _cursor_recorded_recently(datetime.now(UTC).replace(tzinfo=None)) is True
+    assert _cursor_recorded_recently(None) is False
+
+
+@patch("app.worker.get_latest_uid")
+@patch("app.worker.get_uid_received_date")
+@patch("app.worker.get_settings")
+def test_recent_cursor_is_kept_when_saved_message_date_is_old(
+    mock_gs, mock_uid_date, mock_latest_uid
+):
+    """An old Date on a UID saved today must not skip mail that arrives next."""
+    infra = _patch_worker_infra()
+    mock_gs.return_value = infra["settings"]
+    latest = SimpleNamespace(last_processed_uid=105, finished_at=datetime.now(UTC))
+    infra["run_repo"].get_latest_processed_run.return_value = latest
+    mock_uid_date.return_value = datetime.now(UTC) - timedelta(days=45)
+    mock_latest_uid.return_value = 999
+
+    with patch("app.worker.models"), \
+         patch("app.worker.SessionLocal", return_value=infra["session"]), \
+         patch("app.worker.WorkerRunRepository", return_value=infra["run_repo"]), \
+         patch("app.worker.EmailRepository"), \
+         patch("app.worker.CompanyRepository"), \
+         patch("app.worker.ApplicationRepository"), \
+         patch("app.worker.AnalysisRepository"), \
+         patch("app.worker.build_classifier"), \
+         patch("app.worker.EmailProcessor", return_value=infra["processor"]):
+        result = run()
+
+    assert result == EXIT_OK
+    infra["processor"].fetch_emails.assert_called_once_with(
+        50,
+        since_uid=106,
+        from_date=None,
+        to_date=None,
+    )
+    mock_uid_date.assert_not_called()
+    mock_latest_uid.assert_not_called()
+
+
+@patch("app.worker.get_latest_uid")
+@patch("app.worker.get_uid_received_date")
+@patch("app.worker.get_settings")
+def test_cursor_recorded_over_30_days_ago_still_resets(
+    mock_gs, mock_uid_date, mock_latest_uid
+):
+    infra = _patch_worker_infra()
+    mock_gs.return_value = infra["settings"]
+    latest = SimpleNamespace(
+        last_processed_uid=105,
+        finished_at=datetime.now(UTC) - timedelta(days=45),
+    )
+    infra["run_repo"].get_latest_processed_run.return_value = latest
+    mock_uid_date.return_value = datetime.now(UTC) - timedelta(days=45)
+    mock_latest_uid.return_value = 999
+
+    with patch("app.worker.models"), \
+         patch("app.worker.SessionLocal", return_value=infra["session"]), \
+         patch("app.worker.WorkerRunRepository", return_value=infra["run_repo"]), \
+         patch("app.worker.EmailRepository"), \
+         patch("app.worker.CompanyRepository"), \
+         patch("app.worker.ApplicationRepository"), \
+         patch("app.worker.AnalysisRepository"), \
+         patch("app.worker.build_classifier"), \
+         patch("app.worker.EmailProcessor", return_value=infra["processor"]):
+        result = run()
+
+    assert result == EXIT_OK
+    infra["processor"].fetch_emails.assert_called_once_with(
+        50,
+        since_uid=1000,
+        from_date=None,
+        to_date=None,
+    )
+    mock_latest_uid.assert_called_once_with(timeout=30)
+
+
 @patch("app.worker.get_uid_received_date")
 @patch("app.worker.get_latest_uid")
 def test_resolve_uid_cursor_resets_when_tracked_uid_missing(mock_latest_uid, mock_uid_date):
@@ -156,6 +240,8 @@ def _patch_worker_infra(settings=None, *, worker_run=None, create_run=True):
     mock_run_repo = MagicMock()
     mock_run_repo.reconcile_stale_worker_runs.return_value = None
     mock_run_repo.get_latest_run.return_value = None
+    mock_run_repo.get_latest_processed_run.return_value = None
+    mock_run_repo.get_latest_processed_uid.return_value = 0
     if create_run:
         mock_run_repo.try_create_queued_run.return_value = mock_run_obj
         mock_run_repo.claim_if_queued.return_value = mock_run_obj
@@ -338,9 +424,8 @@ def test_api_email_limit_endpoint_flows_through_to_worker(mock_gs):
 def test_backfill_run_uses_date_window_and_does_not_advance_cursor(mock_gs):
     infra = _patch_worker_infra()
     mock_gs.return_value = infra["settings"]
-    latest = MagicMock()
-    latest.last_processed_uid = 321
-    infra["run_repo"].get_latest_run.return_value = latest
+    latest = SimpleNamespace(last_processed_uid=321, finished_at=datetime.now(UTC))
+    infra["run_repo"].get_latest_processed_run.return_value = latest
     from_date = datetime(2026, 1, 1, tzinfo=UTC)
     to_date = datetime(2026, 1, 31, tzinfo=UTC)
 
@@ -418,3 +503,186 @@ def test_run_applies_stage_when_email_date_missing(mock_gs):
     assert stage == "rejected"
     assert when is not None
     assert application.id == 3
+
+
+@patch("app.worker.get_settings")
+def test_run_saves_email_when_sender_missing_or_fields_exceed_columns(mock_gs):
+    """A missing From or an overlong field must not abort the check.
+
+    emails.sender is NOT NULL and several columns are length-limited. Postgres
+    rejects the insert, the cursor never advances, and every later check dies
+    on that same message.
+    """
+    infra = _patch_worker_infra()
+    mock_gs.return_value = infra["settings"]
+    email = SimpleNamespace(
+        uid="11",
+        message_id="<nosender@example.com>",
+        date=datetime(2026, 11, 26, tzinfo=UTC),
+        sender=None,
+        subject="S" * 1200,
+        body="body",
+        is_application=True,
+        company="C" * 300,
+        position="P" * 600,
+        stage="rejected",
+        confidence="high",
+    )
+    infra["processor"].email_list = [email]
+    infra["processor"].application_emails = [email]
+
+    email_repo = MagicMock()
+    email_repo.exists.return_value = False
+    email_repo.create.return_value = SimpleNamespace(id=8)
+    application = SimpleNamespace(id=4)
+    app_repo = MagicMock()
+    app_repo.get_all.return_value = []
+    app_repo.find_by_company_and_position.return_value = None
+    app_repo.find_or_create.return_value = application
+    company_repo = MagicMock()
+    company_repo.session.query.return_value.all.return_value = []
+    company_repo.find_or_create.return_value = SimpleNamespace(id=9)
+    analysis_repo = MagicMock()
+    analysis_repo.create.return_value = SimpleNamespace(needs_review=False)
+
+    with patch("app.worker.models"), \
+         patch("app.worker.SessionLocal", return_value=infra["session"]), \
+         patch("app.worker.WorkerRunRepository", return_value=infra["run_repo"]), \
+         patch("app.worker.EmailRepository", return_value=email_repo), \
+         patch("app.worker.CompanyRepository", return_value=company_repo), \
+         patch("app.worker.ApplicationRepository", return_value=app_repo), \
+         patch("app.worker.AnalysisRepository", return_value=analysis_repo), \
+         patch("app.worker.build_classifier"), \
+         patch("app.worker.EmailProcessor", return_value=infra["processor"]):
+        result = run()
+
+    assert result == EXIT_OK
+    saved = email_repo.create.call_args.kwargs
+    assert saved["sender"] == _MISSING_SENDER
+    assert saved["subject"] == "S" * 1000
+    classification = analysis_repo.create.call_args.kwargs["classification"]
+    assert classification.company == "C" * 255
+    assert classification.position == "P" * 500
+    assert app_repo.find_or_create.call_args.args[1] == "P" * 500
+
+
+@patch("app.worker.get_uid_received_date")
+@patch("app.worker.get_settings")
+def test_run_keeps_saved_uid_when_latest_row_has_no_cursor(mock_gs, mock_uid_date):
+    """A newer failed or backfill row has no cursor. Resume after the saved UID.
+
+    Restarting at UID 1 makes the next check take the newest slice and drop
+    every message between the old cursor and that slice.
+    """
+    infra = _patch_worker_infra()
+    mock_gs.return_value = infra["settings"]
+    mock_uid_date.return_value = datetime.now(UTC) - timedelta(days=1)
+    infra["run_repo"].get_latest_processed_run.return_value = SimpleNamespace(
+        last_processed_uid=480,
+        finished_at=datetime.now(UTC),
+    )
+    infra["run_repo"].get_latest_run.return_value = SimpleNamespace(
+        last_processed_uid=None,
+        finished_at=datetime.now(UTC),
+    )
+
+    with patch("app.worker.models"), \
+         patch("app.worker.SessionLocal", return_value=infra["session"]), \
+         patch("app.worker.WorkerRunRepository", return_value=infra["run_repo"]), \
+         patch("app.worker.EmailRepository"), \
+         patch("app.worker.CompanyRepository"), \
+         patch("app.worker.ApplicationRepository"), \
+         patch("app.worker.AnalysisRepository"), \
+         patch("app.worker.build_classifier"), \
+         patch("app.worker.EmailProcessor", return_value=infra["processor"]):
+        result = run()
+
+    assert result == EXIT_OK
+    infra["processor"].fetch_emails.assert_called_once_with(
+        50,
+        since_uid=481,
+        from_date=None,
+        to_date=None,
+    )
+    mock_uid_date.assert_not_called()
+
+
+@patch("app.worker.get_latest_uid")
+@patch("app.worker.get_uid_received_date")
+@patch("app.worker.get_settings")
+def test_newer_failed_run_does_not_refresh_a_stale_cursor(
+    mock_gs, mock_uid_date, mock_latest_uid
+):
+    """A failure saved today must not make a 45-day-old cursor look fresh."""
+    infra = _patch_worker_infra()
+    mock_gs.return_value = infra["settings"]
+    infra["run_repo"].get_latest_processed_run.return_value = SimpleNamespace(
+        last_processed_uid=105,
+        finished_at=datetime.now(UTC) - timedelta(days=45),
+    )
+    infra["run_repo"].get_latest_run.return_value = SimpleNamespace(
+        last_processed_uid=None,
+        finished_at=datetime.now(UTC),
+    )
+    mock_uid_date.return_value = datetime.now(UTC) - timedelta(days=45)
+    mock_latest_uid.return_value = 999
+
+    with patch("app.worker.models"), \
+         patch("app.worker.SessionLocal", return_value=infra["session"]), \
+         patch("app.worker.WorkerRunRepository", return_value=infra["run_repo"]), \
+         patch("app.worker.EmailRepository"), \
+         patch("app.worker.CompanyRepository"), \
+         patch("app.worker.ApplicationRepository"), \
+         patch("app.worker.AnalysisRepository"), \
+         patch("app.worker.build_classifier"), \
+         patch("app.worker.EmailProcessor", return_value=infra["processor"]):
+        result = run()
+
+    assert result == EXIT_OK
+    infra["processor"].fetch_emails.assert_called_once_with(
+        50,
+        since_uid=1000,
+        from_date=None,
+        to_date=None,
+    )
+    mock_latest_uid.assert_called_once_with(timeout=30)
+
+
+@patch("app.worker.get_settings")
+def test_run_keeps_cursor_before_a_failed_fetch(mock_gs):
+    """UID 10 is saved, UID 9 timed out. The next check must start at 9, not 11."""
+    infra = _patch_worker_infra()
+    mock_gs.return_value = infra["settings"]
+    saved = SimpleNamespace(
+        uid="10",
+        message_id="<saved@example.com>",
+        date=datetime(2026, 11, 30, tzinfo=UTC),
+        sender="hr@acme.com",
+        subject="Application received",
+        body="Thank you for applying.",
+        is_application=None,
+        company=None,
+        position=None,
+        stage=None,
+    )
+    infra["processor"].email_list = [saved]
+    infra["processor"].failed_uids = [9]
+
+    email_repo = MagicMock()
+    email_repo.exists.return_value = False
+    email_repo.create.return_value = SimpleNamespace(id=7)
+
+    with patch("app.worker.models"), \
+         patch("app.worker.SessionLocal", return_value=infra["session"]), \
+         patch("app.worker.WorkerRunRepository", return_value=infra["run_repo"]), \
+         patch("app.worker.EmailRepository", return_value=email_repo), \
+         patch("app.worker.CompanyRepository"), \
+         patch("app.worker.ApplicationRepository"), \
+         patch("app.worker.AnalysisRepository"), \
+         patch("app.worker.build_classifier"), \
+         patch("app.worker.EmailProcessor", return_value=infra["processor"]):
+        result = run()
+
+    assert result == EXIT_OK
+    assert infra["run_obj"].last_processed_uid == 8
+    email_repo.create.assert_called_once()

@@ -56,8 +56,66 @@ EXIT_PIPELINE = 1
 EXIT_NO_SLOT = 2
 EXIT_CONFIG = 3
 UID_STALE_DAYS = 30
+# Widths from app.db.models. Postgres rejects a longer value, the run exits
+# before last_processed_uid moves, and every later check dies on that same row.
+_SENDER_MAX = 255
+_SUBJECT_MAX = 1000
+_COMPANY_MAX = 255
+_POSITION_MAX = 500
+_STAGE_MAX = 50
+_MODEL_MAX = 100
+_MISSING_SENDER = "(unknown sender)"
 
 logger = logging.getLogger(__name__)
+
+
+def _fit_column(value: str | None, limit: int, *, default: str | None = None) -> str | None:
+    """Strip and clip text to a column width. Blank becomes ``default``."""
+    text = (value or "").strip()
+    if not text:
+        return default
+    return text[:limit]
+
+
+def _as_utc(value: datetime) -> datetime:
+    if value.tzinfo is None or value.tzinfo.utcoffset(value) is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
+def _cursor_recorded_recently(recorded_at: datetime | None) -> bool:
+    """True when the UID cursor was saved within UID_STALE_DAYS.
+
+    The Date header of the saved message is not that age. A message moved
+    into the inbox, or delivered late, keeps its original Date on a new UID.
+    Treating that Date as a stale cursor jumps to the mailbox head and drops
+    every message that arrived after it.
+    """
+    if not isinstance(recorded_at, datetime):
+        return False
+    return _as_utc(recorded_at) >= datetime.now(UTC) - timedelta(days=UID_STALE_DAYS)
+
+
+def _received_at(email_data, *, missing: datetime) -> datetime:
+    """UTC time of one fetched email. A missing Date header sorts as ``missing``."""
+    received = email_data.date or missing
+    if received.tzinfo is None or received.tzinfo.utcoffset(received) is None:
+        return received.replace(tzinfo=UTC)
+    return received.astimezone(UTC)
+
+
+def _sort_chronologically(emails: list) -> list:
+    """Oldest first, so stage updates see mailbox order.
+
+    Incremental IMAP fetch is newest-first. ``update_stage`` ignores an email
+    that is not strictly newer than ``last_updated`` and still saves it, so
+    the next run treats it as a duplicate. In one check that contains both a
+    February interview and a March "application viewed" (stage applied), the
+    March message is processed first, moves the clock to March, and the
+    interview never advances the stage.
+    """
+    missing = datetime.now(UTC)
+    return sorted(emails, key=lambda email_data: _received_at(email_data, missing=missing))
 
 
 def _resolve_uid_cursor(last_processed_uid: int, imap_timeout_seconds: int) -> int:
@@ -173,19 +231,29 @@ def run(
     try:
         run_repo.reconcile_stale_worker_runs(max_age_minutes=settings.stale_run_ttl_minutes)
         session.commit()
-        latest_run = run_repo.get_latest_run()
+        # A failed check or a date-window backfill leaves last_processed_uid
+        # null. That row is the newest run. Treating it as the cursor restarts
+        # at UID 1, and its finished_at would make the real cursor look fresh.
+        uid_run = run_repo.get_latest_processed_run()
         last_processed_uid = (
-            latest_run.last_processed_uid
-            if latest_run is not None and latest_run.last_processed_uid is not None
+            int(uid_run.last_processed_uid)
+            if uid_run is not None and uid_run.last_processed_uid is not None
             else 0
         )
-        backfill_mode = backfill_from is not None
-        # Backfill mode is date-window driven; skip UID cursor IMAP lookups.
-        cursor_uid = (
-            last_processed_uid
-            if backfill_mode
-            else _resolve_uid_cursor(last_processed_uid, settings.imap_timeout_seconds)
+        recorded_at = (
+            uid_run.finished_at if uid_run is not None and last_processed_uid > 0 else None
         )
+        backfill_mode = backfill_from is not None
+        # Backfill is date-window driven. A cursor saved in the last 30 days
+        # stays put even when the saved message's Date header is older: the
+        # header is when the message was written, not when we stored the UID.
+        # The date lookup still runs when that saved cursor is itself older.
+        if backfill_mode or _cursor_recorded_recently(recorded_at):
+            cursor_uid = last_processed_uid
+        else:
+            cursor_uid = _resolve_uid_cursor(
+                last_processed_uid, settings.imap_timeout_seconds
+            )
         since_uid = 1 if backfill_mode else cursor_uid + 1
         highest_uid = cursor_uid
 
@@ -247,6 +315,9 @@ def run(
             to_date=backfill_to,
         )
         processor.analyze_emails()
+        # Newest-first fetch would let a later applied email hide an earlier
+        # interview or offer in this same batch. See _sort_chronologically.
+        processor.email_list = _sort_chronologically(processor.email_list)
 
         email_repo = EmailRepository(session)
         company_repo = CompanyRepository(session)
@@ -281,6 +352,18 @@ def run(
                     mid,
                 )
 
+            # A missing From is a real message (the parser keeps it). emails.sender
+            # is NOT NULL, so inserting None aborts the run and the cursor never
+            # advances past this UID. The same is true of a header or model string
+            # longer than the column.
+            email_data.sender = _fit_column(
+                email_data.sender, _SENDER_MAX, default=_MISSING_SENDER
+            )
+            email_data.subject = _fit_column(email_data.subject, _SUBJECT_MAX)
+            email_data.company = _fit_column(email_data.company, _COMPANY_MAX)
+            email_data.position = _fit_column(email_data.position, _POSITION_MAX)
+            email_data.stage = _fit_column(email_data.stage, _STAGE_MAX)
+
             email_record = email_repo.create(
                 message_id=email_data.message_id,
                 uid=email_data.uid,
@@ -302,7 +385,7 @@ def run(
                 analysis = analysis_repo.create(
                     email_id=email_record.id,
                     classification=classification,
-                    model_used=model_name,
+                    model_used=_fit_column(str(model_name), _MODEL_MAX, default="unknown"),
                     worker_run_id=worker_run.id,
                 )
 
@@ -353,7 +436,25 @@ def run(
         emails_fetched = len(processor.email_list)
         applications_found = len(processor.application_emails)
         if not backfill_mode:
-            worker_run.last_processed_uid = highest_uid
+            failed_uids = getattr(processor, "failed_uids", None)
+            if isinstance(failed_uids, list) and failed_uids:
+                # A newer message in this batch was saved. Leaving the cursor
+                # at that UID would skip the one whose fetch timed out.
+                retry_cursor = min(failed_uids) - 1
+                if retry_cursor < cursor_uid:
+                    retry_cursor = cursor_uid
+                logger.warning(
+                    (
+                        "run_id=%s IMAP fetch failed for uid(s)=%s; "
+                        "cursor stays at %d so they are retried"
+                    ),
+                    run_id,
+                    ",".join(str(uid) for uid in sorted(failed_uids)),
+                    retry_cursor,
+                )
+                worker_run.last_processed_uid = retry_cursor
+            else:
+                worker_run.last_processed_uid = highest_uid
         run_repo.complete(worker_run, emails_fetched, applications_found, saved)
         session.commit()
 

@@ -40,8 +40,18 @@ def _connect_to_inbox(timeout: int | None = None):
     return mail
 
 
-def fetch_recent_emails(limit: int, since_uid: int = 1) -> list[dict]:
-    """Fetch up to *limit* most-recent emails from the inbox.
+def fetch_recent_emails(
+    limit: int,
+    since_uid: int = 1,
+    failed_uids: list[int] | None = None,
+) -> list[dict]:
+    """Fetch up to *limit* emails with UID >= *since_uid*.
+
+    The window is the oldest matching UIDs, returned newest-first. The worker
+    stores the highest UID it saw and resumes after it, so a newer slice would
+    leave the rest of this search unprocessed and then jump the cursor past it.
+    A transient fetch error is appended to *failed_uids* so that message is
+    retried instead of being skipped for good.
 
     Retries the connect+search phase once on transient network errors. Per-message
     fetch errors are logged and skipped without aborting the whole run (no log spam).
@@ -87,11 +97,9 @@ def fetch_recent_emails(limit: int, since_uid: int = 1) -> list[dict]:
             return []
 
         mail_uids = data[0].split()
-        recent_uids = (
-            list(reversed(mail_uids[-limit:]))
-            if len(mail_uids) > limit
-            else list(reversed(mail_uids))
-        )
+        # Oldest window, still newest-first inside it. mail_uids[-limit:] is the
+        # newest mail, and the worker cursor would then skip every UID before it.
+        recent_uids = list(reversed(mail_uids[:limit]))
         logger.debug(
             "IMAP search returned %d UIDs from start_uid=%d; processing %d",
             len(mail_uids),
@@ -99,7 +107,7 @@ def fetch_recent_emails(limit: int, since_uid: int = 1) -> list[dict]:
             len(recent_uids),
         )
 
-        return _parse_uids(mail, recent_uids)
+        return _parse_uids(mail, recent_uids, failed_uids)
     finally:
         _close_mail(mail)
 
@@ -108,6 +116,7 @@ def fetch_emails_by_date_range(
     limit: int,
     from_date: datetime,
     to_date: datetime | None = None,
+    failed_uids: list[int] | None = None,
 ) -> list[dict]:
     """Fetch up to *limit* emails in [from_date, to_date], oldest first."""
     mail = None
@@ -166,7 +175,7 @@ def fetch_emails_by_date_range(
 
         mail_uids = data[0].split()
         target_uids = mail_uids[:limit]
-        parsed = _parse_uids(mail, target_uids)
+        parsed = _parse_uids(mail, target_uids, failed_uids)
         filtered: list[dict] = []
         for row in parsed:
             received = row.get("received_date")
@@ -181,22 +190,47 @@ def fetch_emails_by_date_range(
 
 
 def get_uid_received_date(uid: int, timeout: int | None = None) -> datetime | None:
-    """Return the Date header timestamp for a specific UID."""
+    """Return the Date header timestamp for a specific UID.
+
+    None means the UID is not in the mailbox. The worker treats None as a
+    missing cursor and jumps to the mailbox head, which drops every message
+    that arrived after that UID. A message that is present but has no Date
+    header, or a Date header ``parsedate_to_datetime`` cannot read (including
+    ISO-8601), is still in the mailbox. Return the current time so the cursor
+    stays put instead of skipping the mail that followed it, and so a bad
+    Date header does not crash the next check.
+    """
     mail = _connect_to_inbox(timeout=timeout)
     try:
         status, msg_data = mail.uid("fetch", str(uid), "(BODY.PEEK[HEADER.FIELDS (DATE)])")
-        if status != "OK" or not msg_data:
+        if status != "OK" or not msg_data or msg_data == [None]:
             return None
 
+        saw_message = False
         for part in msg_data:
-            if not isinstance(part, tuple):
+            if not isinstance(part, tuple) or len(part) < 2:
                 continue
-            msg = email.message_from_bytes(part[1])
+            payload = part[1]
+            if not isinstance(payload, (bytes, bytearray)):
+                continue
+            saw_message = True
+            msg = email.message_from_bytes(payload)
             date_str = msg.get("Date")
             if not date_str:
                 continue
-            parsed = parsedate_to_datetime(date_str)
+            try:
+                parsed = parsedate_to_datetime(date_str)
+            except (TypeError, ValueError, OverflowError):
+                logger.warning(
+                    "UID %s is present but Date header %r could not be parsed; keeping cursor",
+                    uid,
+                    date_str,
+                )
+                return datetime.now(UTC)
             return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
+        if saw_message:
+            logger.info("UID %s is present but has no Date header; keeping cursor", uid)
+            return datetime.now(UTC)
         return None
     finally:
         _close_mail(mail)
@@ -318,15 +352,62 @@ def _optional_str(value: Any) -> str | None:
     return text or None
 
 
-def _parse_uids(mail, uids: list[bytes]) -> list[dict]:
+def _uid_text(uid: bytes | str) -> str:
+    if isinstance(uid, bytes):
+        return uid.decode(errors="replace")
+    return str(uid)
+
+
+def _record_failed_uid(failed_uids: list[int] | None, uid: bytes | str) -> None:
+    """Remember a UID whose fetch failed for a transient network error.
+
+    A missing Message-ID or a parse error is not recorded. Those messages are
+    skipped on purpose, and retrying them would stop the cursor forever.
+    """
+    if failed_uids is None:
+        return
+    try:
+        parsed = int(_uid_text(uid))
+    except ValueError:
+        logger.warning("Could not record failed IMAP uid=%r", uid)
+        return
+    if parsed not in failed_uids:
+        failed_uids.append(parsed)
+
+
+def _parse_uids(
+    mail,
+    uids: list[bytes],
+    failed_uids: list[int] | None = None,
+) -> list[dict]:
     results = []
     for uid in uids:
         try:
             status, msg_data = mail.uid("fetch", uid, "(RFC822)")
-            if status != "OK":
-                logger.warning("Failed to fetch uid=%s — IMAP status: %s", uid.decode(), status)
-                continue
+        except _TRANSIENT_IMAP_ERRORS as exc:
+            # A timeout or dropped connection on one message used to be logged
+            # and skipped. The worker then stored the highest UID it did read,
+            # so this message was never fetched again.
+            logger.error(
+                "Transient IMAP fetch error for uid=%s: %s",
+                _uid_text(uid),
+                exc,
+            )
+            _record_failed_uid(failed_uids, uid)
+            continue
+        except Exception as exc:
+            logger.error("Error fetching email uid=%s: %s", _uid_text(uid), exc)
+            continue
 
+        if status != "OK" or not msg_data:
+            logger.warning(
+                "Failed to fetch uid=%s — IMAP status: %s",
+                _uid_text(uid),
+                status,
+            )
+            continue
+
+        try:
             for part in msg_data:
                 if not isinstance(part, tuple):
                     continue
@@ -335,10 +416,9 @@ def _parse_uids(mail, uids: list[bytes]) -> list[dict]:
                 sender = _optional_str(msg.get("From"))
                 message_id = _optional_str(msg.get("Message-ID"))
                 if not message_id:
-                    uid_str = uid.decode() if isinstance(uid, bytes) else str(uid)
                     logger.warning(
                         "Skipping uid=%s: missing required Message-ID header",
-                        uid_str,
+                        _uid_text(uid),
                     )
                     continue
 
@@ -348,7 +428,11 @@ def _parse_uids(mail, uids: list[bytes]) -> list[dict]:
                     try:
                         email_date = parsedate_to_datetime(date_str)
                     except Exception as e:
-                        logger.warning("Could not parse date for uid=%s: %s", uid.decode(), e)
+                        logger.warning(
+                            "Could not parse date for uid=%s: %s",
+                            _uid_text(uid),
+                            e,
+                        )
 
                 raw_subject = msg.get("Subject")
                 subject = _decode_subject(raw_subject)
@@ -358,7 +442,7 @@ def _parse_uids(mail, uids: list[bytes]) -> list[dict]:
 
                 results.append({
                     "message_id": message_id,
-                    "uid": uid.decode(),
+                    "uid": _uid_text(uid),
                     "sender": sender,
                     "subject": subject,
                     "received_date": email_date,
@@ -369,8 +453,7 @@ def _parse_uids(mail, uids: list[bytes]) -> list[dict]:
                     "date": email_date,
                 })
         except Exception as e:
-            uid_str = uid.decode() if isinstance(uid, bytes) else str(uid)
-            logger.error("Error processing email uid=%s: %s", uid_str, e)
+            logger.error("Error processing email uid=%s: %s", _uid_text(uid), e)
             continue
     return results
 
