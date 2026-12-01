@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -12,6 +13,7 @@ from app.db import models
 from app.db.database import engine
 from app.db.demo_schema import ensure_demo_schema
 from app.db.ensure_schema import apply_drop_finder_profile, apply_job_importance_score
+from app.demo.seed import demo_reset_loop
 from app.mcp.auth import mcp_credential_configured
 from app.mcp.server import build_mcp, protected_mcp_app
 from app.middleware.rate_limit import configure_rate_limiting
@@ -45,8 +47,10 @@ def create_app() -> FastAPI:
         models.Base.metadata.create_all(bind=engine)
         apply_drop_finder_profile(engine)
         apply_job_importance_score(engine)
+        demo_ready = False
         try:
             ensure_demo_schema(engine)
+            demo_ready = engine.dialect.name == "postgresql"
         except Exception:
             logger.exception(
                 "Demo schema was not prepared. Demo requests will fail closed."
@@ -55,8 +59,21 @@ def create_app() -> FastAPI:
             logger.warning(
                 "MCP_BEARER_TOKEN is not set. MCP requests are rejected until it is configured."
             )
-        async with mcp.session_manager.run():
-            yield
+        stop_demo_reset = asyncio.Event()
+        demo_task = None
+        if demo_ready:
+            demo_task = asyncio.create_task(demo_reset_loop(engine, stop_demo_reset))
+        try:
+            async with mcp.session_manager.run():
+                yield
+        finally:
+            stop_demo_reset.set()
+            if demo_task is not None:
+                demo_task.cancel()
+                try:
+                    await demo_task
+                except asyncio.CancelledError:
+                    pass
 
     app = FastAPI(
         title="Email Application Tracker",

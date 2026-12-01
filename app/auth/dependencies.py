@@ -77,7 +77,9 @@ def get_current_user(
 
 
 def require_admin(current_user: Annotated[User, Depends(get_current_user)]) -> User:
-    if current_user.role != "admin" or is_demo_principal(current_user):
+    if is_demo_principal(current_user):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Demo is read-only")
+    if current_user.role != "admin":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin access required")
     return current_user
 
