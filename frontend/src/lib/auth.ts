@@ -4,6 +4,7 @@ type JwtPayload = {
   exp?: number;
   sub?: string;
   role?: string;
+  demo?: boolean;
 };
 
 function decodePayload(token: string): JwtPayload | null {
@@ -18,6 +19,15 @@ function decodePayload(token: string): JwtPayload | null {
   } catch {
     return null;
   }
+}
+
+export function isDemoSession(): boolean {
+  const token = getValidToken();
+  if (!token) {
+    return false;
+  }
+  const payload = decodePayload(token);
+  return payload?.demo === true && payload.role === "demo";
 }
 
 export function getTokenRole(): string | null {

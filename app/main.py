@@ -13,6 +13,7 @@ from app.db import models
 from app.db.database import engine
 from app.db.demo_schema import ensure_demo_schema
 from app.db.ensure_schema import apply_drop_finder_profile, apply_job_importance_score
+from app.demo.entry import render_demo_entry
 from app.demo.seed import demo_reset_loop
 from app.mcp.auth import mcp_credential_configured
 from app.mcp.server import build_mcp, protected_mcp_app
@@ -106,6 +107,17 @@ def create_app() -> FastAPI:
             include_in_schema=False,
             name="mcp-slash",
         )
+    )
+
+    def demo_entry():
+        return render_demo_entry(frontend_dist / "index.html")
+
+    app.add_api_route(
+        "/demo",
+        demo_entry,
+        methods=["GET"],
+        include_in_schema=False,
+        name="demo-entry",
     )
     app.mount(
         "/",

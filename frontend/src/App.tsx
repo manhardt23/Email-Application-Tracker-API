@@ -1,10 +1,11 @@
 import { Navigate, Route, Routes } from "react-router-dom";
 
 import { AppShell } from "./components/AppShell";
-import { RequireAdmin, RequireAuth } from "./components/guards";
+import { RequireAdmin, RequireAuth, RequireReader } from "./components/guards";
 import { ApplicationDetail } from "./pages/ApplicationDetail";
 import { Applications } from "./pages/Applications";
 import { Dashboard } from "./pages/Dashboard";
+import { DemoEntry } from "./pages/DemoEntry";
 import { Emails } from "./pages/Emails";
 import { Forbidden } from "./pages/Forbidden";
 import { JobFinder } from "./pages/JobFinder";
@@ -15,6 +16,7 @@ export default function App() {
   return (
     <Routes>
       <Route path="/login" element={<Login />} />
+      <Route path="/demo" element={<DemoEntry />} />
 
       <Route
         element={
@@ -26,50 +28,50 @@ export default function App() {
         <Route
           index
           element={
-            <RequireAdmin>
+            <RequireReader>
               <Dashboard />
-            </RequireAdmin>
+            </RequireReader>
           }
         />
         <Route
           path="applications"
           element={
-            <RequireAdmin>
+            <RequireReader>
               <Applications />
-            </RequireAdmin>
+            </RequireReader>
           }
         />
         <Route
           path="applications/:id"
           element={
-            <RequireAdmin>
+            <RequireReader>
               <ApplicationDetail />
-            </RequireAdmin>
+            </RequireReader>
           }
         />
         <Route
           path="emails"
           element={
-            <RequireAdmin>
+            <RequireReader>
               <Emails />
-            </RequireAdmin>
+            </RequireReader>
           }
         />
         <Route
           path="finder"
           element={
-            <RequireAdmin>
+            <RequireReader>
               <JobFinder />
-            </RequireAdmin>
+            </RequireReader>
           }
         />
         <Route
-          path="jobs"
-          element={
-            <RequireAdmin>
-              <JobsAdmin />
-            </RequireAdmin>
-          }
+        path="jobs"
+        element={
+          <RequireAdmin>
+            <JobsAdmin />
+          </RequireAdmin>
+        }
         />
         <Route path="forbidden" element={<Forbidden />} />
       </Route>

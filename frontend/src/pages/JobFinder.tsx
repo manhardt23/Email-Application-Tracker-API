@@ -16,6 +16,7 @@ import {
   useFindJobs,
   useJobSuggestions,
 } from "../hooks/useFinder";
+import { isDemoSession } from "../lib/auth";
 import { errorMessage } from "../lib/format";
 import type { JobSuggestion } from "../types/api";
 
@@ -57,6 +58,7 @@ function ImportanceScore({ score }: { score: number | null | undefined }) {
 }
 
 export function JobFinder() {
+  const demo = isDemoSession();
   const suggestions = useJobSuggestions();
   const find = useFindJobs();
   const dismiss = useDismissSuggestion();
@@ -114,30 +116,32 @@ export function JobFinder() {
         subtitle="Suggested roles you have not applied to, with pay and the company apply page."
       />
 
-      <div className="mb-4 flex flex-wrap items-center gap-2">
-        <div className="relative min-w-[220px] flex-1">
-          <Search
-            className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-text-3"
-            aria-hidden
-          />
-          <Input
-            className="pl-9"
-            placeholder="Role or keywords"
-            value={focus}
-            onChange={(e) => setFocus(e.target.value)}
-            aria-label="Search focus"
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.preventDefault();
-                void handleFind();
-              }
-            }}
-          />
+      {demo ? null : (
+        <div className="mb-4 flex flex-wrap items-center gap-2">
+          <div className="relative min-w-[220px] flex-1">
+            <Search
+              className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-text-3"
+              aria-hidden
+            />
+            <Input
+              className="pl-9"
+              placeholder="Role or keywords"
+              value={focus}
+              onChange={(e) => setFocus(e.target.value)}
+              aria-label="Search focus"
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void handleFind();
+                }
+              }}
+            />
+          </div>
+          <Button variant="primary" loading={find.isPending} onClick={() => void handleFind()}>
+            Find jobs
+          </Button>
         </div>
-        <Button variant="primary" loading={find.isPending} onClick={() => void handleFind()}>
-          Find jobs
-        </Button>
-      </div>
+      )}
 
       {suggestions.isLoading ? (
         <div className="space-y-3">
@@ -185,22 +189,26 @@ export function JobFinder() {
                     Apply
                     <ExternalLink className="size-3.5" aria-hidden />
                   </a>
-                  <Button
-                    variant="secondary"
-                    loading={apply.isPending && apply.variables === job.id}
-                    onClick={() => handleApply(job)}
-                    aria-label={`Add ${job.title} at ${job.company} to applications`}
-                  >
-                    Add to applications
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    loading={dismiss.isPending && dismiss.variables === job.id}
-                    onClick={() => handleDismiss(job)}
-                    aria-label={`Dismiss ${job.title} at ${job.company}`}
-                  >
-                    Dismiss
-                  </Button>
+                  {demo ? null : (
+                    <>
+                      <Button
+                        variant="secondary"
+                        loading={apply.isPending && apply.variables === job.id}
+                        onClick={() => handleApply(job)}
+                        aria-label={`Add ${job.title} at ${job.company} to applications`}
+                      >
+                        Add to applications
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        loading={dismiss.isPending && dismiss.variables === job.id}
+                        onClick={() => handleDismiss(job)}
+                        aria-label={`Dismiss ${job.title} at ${job.company}`}
+                      >
+                        Dismiss
+                      </Button>
+                    </>
+                  )}
                 </div>
               </div>
             </Card>
