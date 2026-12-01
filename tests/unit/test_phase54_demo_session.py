@@ -258,7 +258,7 @@ def test_demo_session_does_not_satisfy_admin_checks(demo_client):
     headers = _auth(create_demo_token())
     denied = client.post("/api/v1/jobs/email-check", headers=headers)
     assert denied.status_code == 403
-    assert denied.json()["detail"] == "Admin access required"
+    assert denied.json()["detail"] == "Demo is read-only"
 
     factory = sessionmaker(bind=engine)
     public = factory()
