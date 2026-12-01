@@ -255,14 +255,20 @@ def reset_demo_data(
 
     with _LOCK:
         session = sessionmaker(bind=engine)()
-        locked = False
         try:
             bind_demo_schema(session)
             if not session_uses_demo_schema(session):
                 raise DemoSchemaError("schema switch did not happen")
             if engine.dialect.name == "postgresql":
-                session.execute(text(f"SELECT pg_advisory_lock({_ADVISORY_LOCK_KEY})"))
-                locked = True
+                # Transaction-scoped. pg_advisory_lock survives commit, and
+                # Session.commit() returns that connection to the pool before
+                # a later unlock can run. The unlock then checks out a
+                # different connection, the lock stays on the pooled one, and
+                # the next reset blocks forever.
+                session.execute(
+                    text("SELECT pg_advisory_xact_lock(:key)"),
+                    {"key": _ADVISORY_LOCK_KEY},
+                )
             seeded = _seeded_at(session)
             if not force and seeded is not None and moment - seeded < RESET_AFTER:
                 return False
@@ -276,12 +282,6 @@ def reset_demo_data(
             session.rollback()
             raise
         finally:
-            if locked:
-                try:
-                    session.execute(text(f"SELECT pg_advisory_unlock({_ADVISORY_LOCK_KEY})"))
-                    session.commit()
-                except Exception:
-                    logger.exception("Could not release the demo reset lock")
             session.close()
 
 
@@ -290,10 +290,15 @@ async def demo_reset_loop(
     stop: asyncio.Event,
     interval: float = 3600,
 ) -> None:
-    """Reload the demo seed when it is older than a day. Check once an hour."""
+    """Reload the demo seed when it is older than a day. Check once an hour.
+
+    The reset uses the database synchronously. Awaiting it directly would
+    freeze every request on this process until the reload finished, and a
+    stuck lock would freeze the API until the process restarted.
+    """
     while not stop.is_set():
         try:
-            reset_demo_data(engine)
+            await asyncio.to_thread(reset_demo_data, engine)
         except Exception:
             logger.exception("Demo reset failed. Real data was not modified.")
         try:

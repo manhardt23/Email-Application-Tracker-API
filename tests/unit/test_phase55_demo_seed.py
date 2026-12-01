@@ -17,6 +17,7 @@ from app.auth.demo_session import create_demo_token
 from app.db.demo_schema import DemoSchemaError, bind_demo_schema, ensure_demo_schema
 from app.db.models import Application, Base, Company, Email, JobSuggestion, WorkerRun
 from app.demo.seed import (
+    _ADVISORY_LOCK_KEY,
     APPLICATIONS,
     EMAILS,
     SUGGESTIONS,
@@ -232,6 +233,115 @@ def test_reset_does_not_truncate_when_the_schema_switch_fails(monkeypatch):
     assert public.query(Email).count() == 1
     assert public.query(JobSuggestion).count() == 1
     public.close()
+
+
+class _RecordingSession:
+    def __init__(self) -> None:
+        self.statements: list[tuple[str, object]] = []
+        self.commits = 0
+        self.closed = False
+
+    def execute(self, statement, params=None):
+        self.statements.append((str(statement), params))
+
+        class _Result:
+            def first(self):
+                return None
+
+        return _Result()
+
+    def commit(self) -> None:
+        self.commits += 1
+
+    def rollback(self) -> None:
+        return None
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class _PostgresEngine:
+    class dialect:
+        name = "postgresql"
+
+
+def _postgres_reset_session(monkeypatch) -> _RecordingSession:
+    session = _RecordingSession()
+
+    def _factory(bind=None):
+        return lambda: session
+
+    monkeypatch.setattr("app.demo.seed.sessionmaker", _factory)
+    monkeypatch.setattr("app.demo.seed.bind_demo_schema", lambda _session: None)
+    monkeypatch.setattr("app.demo.seed.session_uses_demo_schema", lambda _session: True)
+    monkeypatch.setattr("app.demo.seed._truncate", lambda _session: None)
+    monkeypatch.setattr("app.demo.seed._load_seed", lambda _session, _now: None)
+    monkeypatch.setattr("app.demo.seed._write_seeded_at", lambda _session, _now: None)
+    return session
+
+
+def test_postgres_reset_lock_ends_with_the_transaction(monkeypatch):
+    """A session lock survives commit and is then left on a pooled connection.
+
+    Session.commit() closes the connection before the caller can unlock it.
+    The next checkout is a different connection, pg_advisory_unlock does not
+    release the lock, and the next reset blocks on the event loop.
+    """
+    session = _postgres_reset_session(monkeypatch)
+
+    assert reset_demo_data(_PostgresEngine(), now=SEEDED, force=True) is True
+
+    lock_sql = [sql for sql, _params in session.statements if "pg_advisory" in sql]
+    assert lock_sql == ["SELECT pg_advisory_xact_lock(:key)"]
+    assert session.statements[0][1] == {"key": _ADVISORY_LOCK_KEY}
+    assert session.commits == 1
+    assert session.closed is True
+
+
+def test_fresh_postgres_reset_does_not_unlock_on_another_connection(monkeypatch):
+    session = _postgres_reset_session(monkeypatch)
+    monkeypatch.setattr("app.demo.seed._seeded_at", lambda _session: SEEDED)
+
+    assert reset_demo_data(_PostgresEngine(), now=SEEDED, force=False) is False
+
+    assert [sql for sql, _params in session.statements if "pg_advisory" in sql] == [
+        "SELECT pg_advisory_xact_lock(:key)"
+    ]
+    assert session.commits == 0
+    assert session.closed is True
+
+
+def test_reset_loop_does_not_freeze_the_event_loop(monkeypatch):
+    import threading
+    import time
+
+    entered = threading.Event()
+    release = threading.Event()
+
+    def _blocked(_engine):
+        entered.set()
+        release.wait(timeout=2)
+        return False
+
+    monkeypatch.setattr("app.demo.seed.reset_demo_data", _blocked)
+
+    async def _main():
+        stop = asyncio.Event()
+        task = asyncio.create_task(demo_reset_loop(object(), stop, interval=30))
+        started = time.monotonic()
+        for _ in range(50):
+            if entered.is_set():
+                break
+            await asyncio.sleep(0.01)
+        elapsed = time.monotonic() - started
+        release.set()
+        stop.set()
+        await task
+        return entered.is_set(), elapsed
+
+    entered_reset, elapsed = asyncio.run(_main())
+    assert entered_reset is True
+    assert elapsed < 0.5
 
 
 def test_reset_loop_runs_until_stopped(monkeypatch):
