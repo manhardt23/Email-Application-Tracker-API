@@ -10,6 +10,7 @@ from starlette.staticfiles import StaticFiles
 from app.api.v1.stats import router as stats_router
 from app.db import models
 from app.db.database import engine
+from app.db.demo_schema import ensure_demo_schema
 from app.db.ensure_schema import apply_drop_finder_profile, apply_job_importance_score
 from app.mcp.auth import mcp_credential_configured
 from app.mcp.server import build_mcp, protected_mcp_app
@@ -44,6 +45,12 @@ def create_app() -> FastAPI:
         models.Base.metadata.create_all(bind=engine)
         apply_drop_finder_profile(engine)
         apply_job_importance_score(engine)
+        try:
+            ensure_demo_schema(engine)
+        except Exception:
+            logger.exception(
+                "Demo schema was not prepared. Demo requests will fail closed."
+            )
         if not mcp_credential_configured():
             logger.warning(
                 "MCP_BEARER_TOKEN is not set. MCP requests are rejected until it is configured."

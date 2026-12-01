@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from app.auth.dependencies import AdminUser, get_db
+from app.auth.dependencies import ReaderUser, get_db
 from app.db.models import Application, Company, Email, EmailAnalysis
 from app.services.dashboard_view import (
     ApplicationSnapshot,
@@ -66,7 +66,7 @@ def _latest_email_on(db: Session) -> dict[int, date]:
 
 
 @router.get("/metrics")
-def get_dashboard_metrics(db: DbDep, _user: AdminUser):
+def get_dashboard_metrics(db: DbDep, _user: ReaderUser):
     snapshots = _snapshots(db)
     counts = stage_counts([row.stage for row in snapshots])
     total = len(snapshots)
@@ -82,7 +82,7 @@ def get_dashboard_metrics(db: DbDep, _user: AdminUser):
 @router.get("/glance")
 def get_dashboard_glance(
     db: DbDep,
-    _user: AdminUser,
+    _user: ReaderUser,
     stale_days: int = Query(default=STALE_AFTER_DAYS, ge=1, le=365),
 ):
     today = datetime.now(UTC).date()
@@ -97,7 +97,7 @@ def get_dashboard_glance(
 @router.get("/applications-over-time")
 def get_applications_over_time(
     db: DbDep,
-    _user: AdminUser,
+    _user: ReaderUser,
     days: int = Query(
         default=30,
         ge=0,
@@ -112,7 +112,7 @@ def get_applications_over_time(
 
 
 @router.get("/status-breakdown")
-def get_status_breakdown(db: DbDep, _user: AdminUser):
+def get_status_breakdown(db: DbDep, _user: ReaderUser):
     counts = stage_counts([row.stage for row in _snapshots(db)])
     return [
         {"name": "Applied", "value": counts["applied"]},
@@ -123,14 +123,14 @@ def get_status_breakdown(db: DbDep, _user: AdminUser):
 
 
 @router.get("/role-breakdown")
-def get_role_breakdown(db: DbDep, _user: AdminUser):
+def get_role_breakdown(db: DbDep, _user: ReaderUser):
     return {"groups": group_positions([row.position for row in _snapshots(db)])}
 
 
 @router.get("/recent-applications")
 def get_recent_applications(
     db: DbDep,
-    _user: AdminUser,
+    _user: ReaderUser,
     limit: int = Query(default=8, ge=1, le=50),
 ):
     rows = (

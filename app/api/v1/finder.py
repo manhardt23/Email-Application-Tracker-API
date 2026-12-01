@@ -7,7 +7,7 @@ from pydantic import BaseModel, field_validator
 from sqlalchemy.orm import Session
 from starlette.requests import Request
 
-from app.auth.dependencies import AdminUser, get_db
+from app.auth.dependencies import AdminUser, ReaderUser, get_db
 from app.config import get_settings
 from app.llm.errors import FinderError
 from app.middleware.rate_limit import EXPENSIVE_LIMIT, limiter
@@ -41,7 +41,7 @@ class SearchRequest(BaseModel):
 
 
 @router.get("/suggestions")
-def get_suggestions(db: DbDep, _user: AdminUser):
+def get_suggestions(db: DbDep, _user: ReaderUser):
     return list_suggestions(db)
 
 

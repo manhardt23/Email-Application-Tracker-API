@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session, joinedload
 from starlette.requests import Request
 
 from app.api.v1.emails import flatten_email
-from app.auth.dependencies import AdminUser, get_db
+from app.auth.dependencies import AdminUser, ReaderUser, get_db
 from app.db.models import EmailAnalysis
 from app.db.repositories.application_repo import ApplicationRepository
 from app.db.repositories.company_repo import CompanyRepository
@@ -40,7 +40,7 @@ class ApplicationUpdate(BaseModel):
 def list_applications(
     request: Request,
     db: DbDep,
-    _user: AdminUser,
+    _user: ReaderUser,
     stage: str | None = None,
     q: str | None = None,
     limit: int = Query(50, ge=1, le=200),
@@ -53,7 +53,7 @@ def list_applications(
 
 
 @router.get("/{application_id}")
-def get_application(application_id: int, db: DbDep, _user: AdminUser):
+def get_application(application_id: int, db: DbDep, _user: ReaderUser):
     result = ApplicationRepository(db).get_by_id(application_id)
     if not result:
         raise HTTPException(status_code=404, detail="Application not found")
@@ -61,7 +61,7 @@ def get_application(application_id: int, db: DbDep, _user: AdminUser):
 
 
 @router.get("/{application_id}/emails")
-def list_application_emails(application_id: int, db: DbDep, _user: AdminUser):
+def list_application_emails(application_id: int, db: DbDep, _user: ReaderUser):
     """Emails linked to this application, newest first — powers the detail timeline."""
     application = ApplicationRepository(db).get_by_id(application_id)
     if not application:
