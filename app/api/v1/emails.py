@@ -6,7 +6,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session, joinedload
 from starlette.requests import Request
 
-from app.auth.dependencies import AdminUser, CurrentUser, get_db
+from app.auth.dependencies import AdminUser, CurrentUser, ReaderUser, get_db
 from app.db.models import Email, EmailAnalysis
 from app.db.repositories.analysis_repo import AnalysisRepository
 from app.db.repositories.application_repo import ApplicationRepository
@@ -133,7 +133,7 @@ def flatten_email(email: Email) -> dict:
 def list_emails(
     request: Request,
     db: DbDep,
-    _user: AdminUser,
+    _user: ReaderUser,
     limit: int = Query(100, ge=1, le=1000),
     offset: int = Query(0, ge=0),
 ):

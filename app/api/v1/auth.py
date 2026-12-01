@@ -5,6 +5,7 @@ from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
 from starlette.requests import Request
 
+from app.auth.demo_session import create_demo_token
 from app.auth.dependencies import CurrentUser, get_db
 from app.auth.hashing import verify_password
 from app.auth.jwt_handler import create_access_token
@@ -30,6 +31,14 @@ def login(
             headers={"WWW-Authenticate": "Bearer"},
         )
     token = create_access_token(user.username, user.role)
+    return {"access_token": token, "token_type": "bearer"}
+
+
+@router.post("/demo")
+@limiter.limit(LOGIN_LIMIT, key_func=get_client_ip, override_defaults=True)
+def start_demo(request: Request):
+    """Issue a demo session. It is not an admin token and has no extra secret."""
+    token = create_demo_token()
     return {"access_token": token, "token_type": "bearer"}
 
 
