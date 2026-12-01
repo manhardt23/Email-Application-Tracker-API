@@ -8,6 +8,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 
+import { isDemoSession } from "../lib/auth";
 import { cn } from "../lib/utils";
 import { BrandMark } from "./BrandMark";
 
@@ -45,6 +46,7 @@ function NavItem({ item, onNavigate }: { item: Item; onNavigate?: () => void }) 
 }
 
 export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
+  const demo = isDemoSession();
   return (
     <div className="flex h-full flex-col gap-1 px-3.5 py-[18px]">
       <div className="mb-4 flex items-center gap-2.5 px-1">
@@ -61,14 +63,18 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
         ))}
       </nav>
 
-      <div className="mt-5 px-2.5 text-[11px] font-semibold uppercase tracking-[0.12em] text-text-3">
-        Admin
-      </div>
-      <nav className="mt-1 flex flex-col gap-0.5">
-        {ADMIN.map((item) => (
-          <NavItem key={item.to} item={item} onNavigate={onNavigate} />
-        ))}
-      </nav>
+      {demo ? null : (
+        <>
+          <div className="mt-5 px-2.5 text-[11px] font-semibold uppercase tracking-[0.12em] text-text-3">
+            Admin
+          </div>
+          <nav className="mt-1 flex flex-col gap-0.5">
+            {ADMIN.map((item) => (
+              <NavItem key={item.to} item={item} onNavigate={onNavigate} />
+            ))}
+          </nav>
+        </>
+      )}
 
       <div className="mt-auto px-2.5 pt-4 text-[11px] text-text-3">
         Email Application Tracker

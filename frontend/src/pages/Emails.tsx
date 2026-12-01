@@ -16,6 +16,7 @@ import { Skeleton } from "../components/ui/Skeleton";
 import { Table, Td, Th, Tr } from "../components/ui/Table";
 import { useToast } from "../components/ui/Toast";
 import { EMAILS_PAGE_SIZE, useEmails, useUnlinkEmail } from "../hooks/useEmails";
+import { isDemoSession } from "../lib/auth";
 import { errorMessage, formatDateTime } from "../lib/format";
 import { classifyEmail } from "../lib/semantic";
 import type { EmailRow } from "../types/api";
@@ -31,6 +32,7 @@ const CLASS_FILTERS = [
 ];
 
 export function Emails() {
+  const demo = isDemoSession();
   const toast = useToast();
   const [offset, setOffset] = useState(0);
   const [search, setSearch] = useState("");
@@ -144,7 +146,17 @@ export function Emails() {
                       </Td>
                       <Td className="truncate font-mono text-text-3">{formatDateTime(e.received_date)}</Td>
                       <Td className="sticky right-0 z-10 whitespace-nowrap bg-surface text-right">
-                        {e.application_id ? (
+                        {demo ? (
+                          e.application_id ? (
+                            <Link
+                              to={`/applications/${e.application_id}`}
+                              className="text-[12px] text-text-3 hover:text-accent hover:underline"
+                              onClick={(ev) => ev.stopPropagation()}
+                            >
+                              Linked
+                            </Link>
+                          ) : null
+                        ) : e.application_id ? (
                           <div className="flex items-center justify-end gap-2.5">
                             <Link
                               to={`/applications/${e.application_id}`}
@@ -206,8 +218,12 @@ export function Emails() {
         )}
       </Card>
 
-      <PromoteDrawer email={promoteEmail} open={promoteEmail !== null} onClose={() => setPromoteEmail(null)} />
-      <LinkDrawer email={linkEmail} open={linkEmail !== null} onClose={() => setLinkEmail(null)} />
+      {demo ? null : (
+        <>
+          <PromoteDrawer email={promoteEmail} open={promoteEmail !== null} onClose={() => setPromoteEmail(null)} />
+          <LinkDrawer email={linkEmail} open={linkEmail !== null} onClose={() => setLinkEmail(null)} />
+        </>
+      )}
     </>
   );
 }

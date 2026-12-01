@@ -20,11 +20,13 @@ import {
   useUpdateApplication,
 } from "../hooks/useApplications";
 import { useUnlinkEmail } from "../hooks/useEmails";
+import { isDemoSession } from "../lib/auth";
 import { errorMessage, formatDate, formatDateTime } from "../lib/format";
 import { classifyEmail, STAGE_OPTIONS, statusSwatch } from "../lib/semantic";
 import type { ApplicationUpdate } from "../types/api";
 
 export function ApplicationDetail() {
+  const demo = isDemoSession();
   const { id } = useParams();
   const appId = Number(id);
   const navigate = useNavigate();
@@ -136,12 +138,16 @@ export function ApplicationDetail() {
             <Button variant="secondary" onClick={() => navigate("/applications")}>
               <ArrowLeft className="size-3.5" /> Back
             </Button>
-            <Button variant="danger" loading={remove.isPending} onClick={handleDelete}>
-              Delete
-            </Button>
-            <Button variant="primary" loading={update.isPending} onClick={handleSave}>
-              Save changes
-            </Button>
+            {demo ? null : (
+              <>
+                <Button variant="danger" loading={remove.isPending} onClick={handleDelete}>
+                  Delete
+                </Button>
+                <Button variant="primary" loading={update.isPending} onClick={handleSave}>
+                  Save changes
+                </Button>
+              </>
+            )}
           </>
         }
       />
@@ -156,6 +162,7 @@ export function ApplicationDetail() {
             <Select
               id="stage"
               value={form.stage}
+              disabled={demo}
               onChange={(e) => setForm((f) => ({ ...f, stage: e.target.value }))}
             >
               {STAGE_OPTIONS.map((s) => (
@@ -171,6 +178,7 @@ export function ApplicationDetail() {
             <Input
               id="company"
               value={form.company_name}
+              readOnly={demo}
               onChange={(e) => setForm((f) => ({ ...f, company_name: e.target.value }))}
             />
 
@@ -180,6 +188,7 @@ export function ApplicationDetail() {
             <Input
               id="role"
               value={form.position}
+              readOnly={demo}
               onChange={(e) => setForm((f) => ({ ...f, position: e.target.value }))}
             />
 
@@ -189,6 +198,7 @@ export function ApplicationDetail() {
             <Textarea
               id="notes"
               value={form.notes}
+              readOnly={demo}
               onChange={(e) => setForm((f) => ({ ...f, notes: e.target.value }))}
               placeholder="Add context, recruiter contacts, next steps…"
             />
@@ -242,15 +252,17 @@ export function ApplicationDetail() {
                       </div>
                       <div className="flex shrink-0 items-center gap-1.5">
                         <ClassificationTag email={email} />
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          title="Unlink from this application"
-                          aria-label="Unlink from this application"
-                          onClick={() => handleUnlink(email.id)}
-                        >
-                          <Unlink className="size-3.5" />
-                        </Button>
+                        {demo ? null : (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            title="Unlink from this application"
+                            aria-label="Unlink from this application"
+                            onClick={() => handleUnlink(email.id)}
+                          >
+                            <Unlink className="size-3.5" />
+                          </Button>
+                        )}
                       </div>
                     </div>
                   </li>

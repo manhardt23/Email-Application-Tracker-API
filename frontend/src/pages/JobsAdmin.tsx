@@ -21,10 +21,12 @@ import {
   useTriggerEmailCheck,
 } from "../hooks/useJobs";
 import { queryKeys } from "../lib/query-keys";
+import { isDemoSession } from "../lib/auth";
 import { errorMessage, formatDateTime, formatRelative } from "../lib/format";
 import type { JobStatus } from "../types/api";
 
 export function JobsAdmin() {
+  const demo = isDemoSession();
   const toast = useToast();
   const qc = useQueryClient();
   const check = useTriggerEmailCheck();
@@ -89,6 +91,7 @@ export function JobsAdmin() {
     <>
       <PageHeader title="Jobs & workers" subtitle="Trigger ingestion runs and tune the worker" />
 
+      {demo ? null : (
       <div className="grid grid-cols-1 gap-3.5 md:grid-cols-3">
         <Card>
           <CardHeader title="Check for new email" />
@@ -147,6 +150,7 @@ export function JobsAdmin() {
           </div>
         </Card>
       </div>
+      )}
 
       <div className="mt-3.5 grid grid-cols-1 gap-3.5 lg:grid-cols-2">
         <Card className="p-0">

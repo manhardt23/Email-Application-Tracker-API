@@ -4,15 +4,20 @@ import { Navigate, useNavigate } from "react-router-dom";
 import { BrandMark } from "../components/BrandMark";
 import { Button } from "../components/ui/Button";
 import { Input } from "../components/ui/Input";
-import { useLogin } from "../hooks/useAuth";
+import { useLogin, useStartDemo } from "../hooks/useAuth";
 import { getValidToken } from "../lib/auth";
 import { errorMessage } from "../lib/format";
 
 export function Login() {
   const navigate = useNavigate();
   const login = useLogin();
+  const demo = useStartDemo();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+
+  function startDemo() {
+    demo.mutate(undefined, { onSuccess: () => navigate("/", { replace: true }) });
+  }
 
   if (getValidToken()) {
     return <Navigate to="/" replace />;
@@ -88,6 +93,20 @@ export function Login() {
           >
             {login.isPending ? "Signing in…" : "Sign in"}
           </Button>
+          <Button
+            type="button"
+            variant="secondary"
+            loading={demo.isPending}
+            className="w-full"
+            onClick={startDemo}
+          >
+            Try the demo
+          </Button>
+          {demo.isError ? (
+            <p role="alert" className="text-[12px] text-text-3">
+              The demo is unavailable right now.
+            </p>
+          ) : null}
         </form>
       </div>
     </main>

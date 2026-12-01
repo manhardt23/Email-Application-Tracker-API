@@ -15,6 +15,17 @@ export function useMe() {
   });
 }
 
+export function useStartDemo() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async () => (await authApi.post<LoginResponse>("/auth/demo")).data,
+    onSuccess: (data) => {
+      setToken(data.access_token);
+      qc.invalidateQueries({ queryKey: queryKeys.auth.me });
+    },
+  });
+}
+
 export function useLogin() {
   const qc = useQueryClient();
   return useMutation({
