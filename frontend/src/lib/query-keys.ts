@@ -1,38 +1,79 @@
-/** Centralized React Query keys so mutations can invalidate precisely. */
+import { sessionCacheScope } from "./auth";
+
+/** Centralized React Query keys so mutations can invalidate precisely.
+
+Every key starts with the session scope. The demo seed and a real account
+both use application id 1, and this cache keeps entries for 30 seconds, so an
+unscoped entry would let a demo row be saved or deleted as the real one.
+*/
+export function createQueryKeys(scope: string) {
+  const key = <const T extends readonly unknown[]>(parts: T) => [scope, ...parts] as const;
+  return {
+    auth: {
+      me: key(["auth", "me"]),
+    },
+    health: key(["health"]),
+    dashboard: {
+      all: key(["dashboard"]),
+      metrics: key(["dashboard", "metrics"]),
+      glance: key(["dashboard", "glance"]),
+      overTime: (days: number, granularity: string) =>
+        key(["dashboard", "applications-over-time", days, granularity]),
+      statusBreakdown: key(["dashboard", "status-breakdown"]),
+      roles: key(["dashboard", "role-breakdown"]),
+      recent: key(["dashboard", "recent-applications"]),
+    },
+    applications: {
+      all: key(["applications"]),
+      list: (stage: string, q: string, offset: number) =>
+        key(["applications", "list", stage, q, offset]),
+      detail: (id: number) => key(["applications", "detail", id]),
+      emails: (id: number) => key(["applications", "emails", id]),
+    },
+    emails: {
+      all: key(["emails"]),
+      list: (offset: number) => key(["emails", "list", offset]),
+      review: key(["emails", "review"]),
+    },
+    jobs: {
+      all: key(["jobs"]),
+      list: key(["jobs", "list"]),
+      status: (id: string) => key(["jobs", "status", id]),
+    },
+    finder: {
+      suggestions: key(["finder", "suggestions"]),
+    },
+    stats: key(["stats"]),
+  };
+}
+
+function liveKeys() {
+  return createQueryKeys(sessionCacheScope());
+}
+
 export const queryKeys = {
-  auth: {
-    me: ["auth", "me"] as const,
+  get auth() {
+    return liveKeys().auth;
   },
-  health: ["health"] as const,
-  dashboard: {
-    all: ["dashboard"] as const,
-    metrics: ["dashboard", "metrics"] as const,
-    glance: ["dashboard", "glance"] as const,
-    overTime: (days: number, granularity: string) =>
-      ["dashboard", "applications-over-time", days, granularity] as const,
-    statusBreakdown: ["dashboard", "status-breakdown"] as const,
-    roles: ["dashboard", "role-breakdown"] as const,
-    recent: ["dashboard", "recent-applications"] as const,
+  get health() {
+    return liveKeys().health;
   },
-  applications: {
-    all: ["applications"] as const,
-    list: (stage: string, q: string, offset: number) =>
-      ["applications", "list", stage, q, offset] as const,
-    detail: (id: number) => ["applications", "detail", id] as const,
-    emails: (id: number) => ["applications", "emails", id] as const,
+  get dashboard() {
+    return liveKeys().dashboard;
   },
-  emails: {
-    all: ["emails"] as const,
-    list: (offset: number) => ["emails", "list", offset] as const,
-    review: ["emails", "review"] as const,
+  get applications() {
+    return liveKeys().applications;
   },
-  jobs: {
-    all: ["jobs"] as const,
-    list: ["jobs", "list"] as const,
-    status: (id: string) => ["jobs", "status", id] as const,
+  get emails() {
+    return liveKeys().emails;
   },
-  finder: {
-    suggestions: ["finder", "suggestions"] as const,
+  get jobs() {
+    return liveKeys().jobs;
   },
-  stats: ["stats"] as const,
+  get finder() {
+    return liveKeys().finder;
+  },
+  get stats() {
+    return liveKeys().stats;
+  },
 };
