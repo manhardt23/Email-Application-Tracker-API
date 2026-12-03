@@ -101,6 +101,39 @@ export type Application = {
   company?: Company | null;
 };
 
+export type JobEventType =
+  | "interview"
+  | "assessment"
+  | "application_due"
+  | "task_due"
+  | "other";
+
+export type JobEvent = {
+  id: number;
+  application_id: number;
+  company: string;
+  title: string;
+  event_type: JobEventType;
+  start_or_due: string;
+  end_at: string | null;
+  duration_minutes: number | null;
+  notes: string | null;
+  link: string | null;
+  source: "manual" | "mcp";
+  created_at: string;
+  updated_at: string;
+};
+
+export type JobEventWrite = {
+  application_id: number;
+  event_type: JobEventType;
+  start_or_due: string;
+  end_at?: string | null;
+  duration_minutes?: number | null;
+  notes?: string | null;
+  link?: string | null;
+};
+
 export type ApplicationUpdate = {
   stage?: string;
   notes?: string | null;

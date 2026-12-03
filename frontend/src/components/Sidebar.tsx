@@ -1,6 +1,7 @@
 import { NavLink } from "react-router-dom";
 import {
   Briefcase,
+  Calendar,
   Cpu,
   LayoutDashboard,
   Mail,
@@ -16,6 +17,7 @@ type Item = { to: string; label: string; icon: LucideIcon; end?: boolean };
 
 const PRIMARY: Item[] = [
   { to: "/", label: "Dashboard", icon: LayoutDashboard, end: true },
+  { to: "/schedule", label: "Schedule", icon: Calendar },
   { to: "/applications", label: "Applications", icon: Briefcase },
   { to: "/emails", label: "Emails", icon: Mail },
   { to: "/finder", label: "Job finder", icon: Search },

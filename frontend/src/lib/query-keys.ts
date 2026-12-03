@@ -34,5 +34,10 @@ export const queryKeys = {
   finder: {
     suggestions: ["finder", "suggestions"] as const,
   },
+  events: {
+    all: ["events"] as const,
+    list: (upcoming: boolean, rangeStart: string, rangeEnd: string) =>
+      ["events", "list", upcoming, rangeStart, rangeEnd] as const,
+  },
   stats: ["stats"] as const,
 };

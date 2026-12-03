@@ -4,7 +4,7 @@ from sqlalchemy import func, or_
 from sqlalchemy.orm import joinedload
 from sqlalchemy.orm.attributes import set_committed_value
 
-from app.db.models import Application, Company, EmailAnalysis
+from app.db.models import Application, Company, EmailAnalysis, JobEvent
 from app.db.repositories.base import BaseRepository
 from app.email_client.application_signals import stage_rank
 from app.llm.normalization import canonicalize_stage
@@ -95,14 +95,23 @@ class ApplicationRepository(BaseRepository):
 
         Emails and their analyses stay in the inbox. The analyses relationship
         cascades deletes, so the collection is detached after the unlink.
+
+        Job events have no meaning without the job. They are deleted here, and
+        the foreign key also uses ON DELETE CASCADE for a raw SQL delete.
         """
         (
             self.session.query(EmailAnalysis)
             .filter(EmailAnalysis.application_id == application.id)
             .update({EmailAnalysis.application_id: None}, synchronize_session="fetch")
         )
+        (
+            self.session.query(JobEvent)
+            .filter(JobEvent.application_id == application.id)
+            .delete(synchronize_session="fetch")
+        )
         self.session.flush()
         set_committed_value(application, "analyses", [])
+        set_committed_value(application, "events", [])
         self.session.delete(application)
         self.session.flush()
 

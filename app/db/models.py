@@ -2,6 +2,7 @@ from datetime import UTC, datetime
 
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     Column,
     DateTime,
     ForeignKey,
@@ -75,6 +76,13 @@ class Application(Base):
         back_populates="application",
         cascade="all, delete-orphan",
     )
+    # Events have no meaning without this job. Deleting the application
+    # removes them (ORM cascade and ON DELETE CASCADE).
+    events = relationship(
+        "JobEvent",
+        back_populates="application",
+        cascade="all, delete-orphan",
+    )
 
     __table_args__ = (
         UniqueConstraint("company_id", "position", name="unique_company_position"),
@@ -82,6 +90,73 @@ class Application(Base):
 
     def __repr__(self) -> str:
         return f"<Application(id={self.id}, position='{self.position}', stage='{self.stage}')>"
+
+
+class JobEvent(Base):
+    """An interview, assessment, or due date on a tracker application.
+
+    Times are timezone-aware. Callers that omit an offset mean America/New_York.
+    ``source`` is ``manual`` for the dashboard and ``mcp`` for the MCP tools.
+    """
+
+    __tablename__ = "job_events"
+
+    id = Column(Integer, primary_key=True)
+    application_id = Column(
+        Integer,
+        ForeignKey("applications.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    event_type = Column(String(32), nullable=False)
+    start_or_due = Column(DateTime(timezone=True), nullable=False, index=True)
+    end_at = Column(DateTime(timezone=True), nullable=True)
+    duration_minutes = Column(Integer, nullable=True)
+    notes = Column(Text, nullable=True)
+    link_url = Column(String(2000), nullable=True)
+    created_at = Column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        default=lambda: datetime.now(UTC),
+        nullable=False,
+    )
+    updated_at = Column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
+        nullable=False,
+    )
+    source = Column(String(16), nullable=False)
+
+    application = relationship("Application", back_populates="events")
+
+    __table_args__ = (
+        CheckConstraint(
+            "event_type IN ('interview', 'assessment', 'application_due', 'task_due', 'other')",
+            name="ck_job_events_event_type",
+        ),
+        CheckConstraint(
+            "source IN ('manual', 'mcp')",
+            name="ck_job_events_source",
+        ),
+        CheckConstraint(
+            "duration_minutes IS NULL OR duration_minutes > 0",
+            name="ck_job_events_duration",
+        ),
+        UniqueConstraint(
+            "application_id",
+            "event_type",
+            "start_or_due",
+            name="uq_job_event_job_type_start",
+        ),
+    )
+
+    def __repr__(self) -> str:
+        return (
+            f"<JobEvent(id={self.id}, application_id={self.application_id}, "
+            f"event_type='{self.event_type}')>"
+        )
 
 
 class Email(Base):

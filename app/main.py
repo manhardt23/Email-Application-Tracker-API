@@ -12,7 +12,11 @@ from app.api.v1.stats import router as stats_router
 from app.db import models
 from app.db.database import engine
 from app.db.demo_schema import ensure_demo_schema
-from app.db.ensure_schema import apply_drop_finder_profile, apply_job_importance_score
+from app.db.ensure_schema import (
+    apply_drop_finder_profile,
+    apply_job_events,
+    apply_job_importance_score,
+)
 from app.demo.entry import render_demo_entry
 from app.demo.seed import demo_reset_loop
 from app.mcp.auth import mcp_credential_configured
@@ -42,12 +46,13 @@ def create_app() -> FastAPI:
     async def lifespan(app: FastAPI):
         # Ensure tables exist on startup.
         # Phase 2 will replace this with `alembic upgrade head`.
-        # create_all does not alter an existing job_suggestions table, so an
-        # old database is still missing dismissed until 005 runs, and
-        # importance_score until 006 runs.
+        # create_all does not alter an existing table, so an old database is
+        # still missing dismissed until 005 runs, importance_score until 006
+        # runs, and job_events (with ON DELETE CASCADE) until 007 runs.
         models.Base.metadata.create_all(bind=engine)
         apply_drop_finder_profile(engine)
         apply_job_importance_score(engine)
+        apply_job_events(engine)
         demo_ready = False
         try:
             ensure_demo_schema(engine)
