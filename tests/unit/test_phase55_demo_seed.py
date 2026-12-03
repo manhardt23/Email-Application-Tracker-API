@@ -15,11 +15,12 @@ from sqlalchemy.pool import StaticPool
 from app.api.v1.router import api_router
 from app.auth.demo_session import create_demo_token
 from app.db.demo_schema import DemoSchemaError, bind_demo_schema, ensure_demo_schema
-from app.db.models import Application, Base, Company, Email, JobSuggestion, WorkerRun
+from app.db.models import Application, Base, Company, Email, JobEvent, JobSuggestion, WorkerRun
 from app.demo.seed import (
     _ADVISORY_LOCK_KEY,
     APPLICATIONS,
     EMAILS,
+    EVENTS,
     SUGGESTIONS,
     demo_reset_loop,
     reset_demo_data,
@@ -101,13 +102,15 @@ def _headers() -> dict[str, str]:
 def test_seed_catalog_is_invented_sample_data():
     senders = [row["sender"] for row in EMAILS]
     urls = [row["apply_url"] for row in SUGGESTIONS]
+    event_links = [row["link"] for row in EVENTS if row["link"]]
     companies = [row["company"] for row in APPLICATIONS]
     assert companies == ["Northwind Traders", "Contoso Ltd", "Fabrikam Inc"]
     assert all(sender.endswith(".example") for sender in senders)
     assert all(url.startswith("https://") and ".example/" in url for url in urls)
+    assert all(url.startswith("https://") and ".example/" in url for url in event_links)
     blob = " ".join(
         str(value)
-        for row in (*APPLICATIONS, *EMAILS, *SUGGESTIONS)
+        for row in (*APPLICATIONS, *EMAILS, *SUGGESTIONS, *EVENTS)
         for value in row.values()
         if isinstance(value, str)
     ).lower()
@@ -121,9 +124,16 @@ def test_demo_reads_the_sample_seed_and_not_real_rows(seeded):
     applications = client.get("/api/v1/applications", headers=headers)
     emails = client.get("/api/v1/emails", headers=headers)
     suggestions = client.get("/api/v1/finder/suggestions", headers=headers)
-    assert applications.status_code == emails.status_code == suggestions.status_code == 200
+    events = client.get("/api/v1/events", headers=headers)
+    assert (
+        applications.status_code
+        == emails.status_code
+        == suggestions.status_code
+        == events.status_code
+        == 200
+    )
 
-    body = applications.text + emails.text + suggestions.text
+    body = applications.text + emails.text + suggestions.text + events.text
     for name in ("Northwind Traders", "Contoso Ltd", "Fabrikam Inc"):
         assert name in body
     assert "Sample: Northwind Traders interview time" in body
@@ -131,6 +141,8 @@ def test_demo_reads_the_sample_seed_and_not_real_rows(seeded):
     assert "Adventure Works" in body
     assert "Litware" in body
     assert "Wide World Importers" in body
+    assert "Sample interview for the public demo." in body
+    assert events.json()["total"] == len(EVENTS)
     for private in (PRIVATE_COMPANY, PRIVATE_EMAIL, PRIVATE_JOB):
         assert private not in body
     assert _public_names(engine) == {PRIVATE_COMPANY}
@@ -142,6 +154,8 @@ def test_demo_writes_are_rejected(seeded):
     application_id = client.get("/api/v1/applications", headers=headers).json()["items"][0]["id"]
     email_id = client.get("/api/v1/emails", headers=headers).json()["items"][0]["id"]
     suggestion_id = client.get("/api/v1/finder/suggestions", headers=headers).json()[0]["id"]
+    event_id = client.get("/api/v1/events", headers=headers).json()["items"][0]["id"]
+    before_event = client.get("/api/v1/events", headers=headers).json()["total"]
     before_notes = client.get(f"/api/v1/applications/{application_id}", headers=headers).json()[
         "notes"
     ]
@@ -174,6 +188,21 @@ def test_demo_writes_are_rejected(seeded):
             json={"from_date": "2026-01-01T00:00:00Z"},
         ),
         client.post("/api/v1/jobs/email-limit", headers=headers, json={"max_emails_per_run": 5}),
+        client.post(
+            "/api/v1/events",
+            headers=headers,
+            json={
+                "application_id": application_id,
+                "event_type": "interview",
+                "start_or_due": "2026-02-02T14:00:00",
+            },
+        ),
+        client.put(
+            f"/api/v1/events/{event_id}",
+            headers=headers,
+            json={"notes": "changed by the demo"},
+        ),
+        client.delete(f"/api/v1/events/{event_id}", headers=headers),
     ]
     assert [response.status_code for response in calls] == [403] * len(calls)
     assert all(response.json()["detail"] == "Demo is read-only" for response in calls)
@@ -184,6 +213,7 @@ def test_demo_writes_are_rejected(seeded):
     suggestions = client.get("/api/v1/finder/suggestions", headers=headers).json()
     assert any(row["id"] == suggestion_id for row in suggestions)
     assert get_max_emails_override() is None
+    assert client.get("/api/v1/events", headers=headers).json()["total"] == before_event
     assert _public_names(engine) == {PRIVATE_COMPANY}
 
     public = sessionmaker(bind=engine)()
@@ -214,6 +244,7 @@ def test_daily_reset_reloads_demo_and_leaves_real_rows(seeded):
     assert restored.notes == "Sample pipeline row for the public demo."
     assert session.query(Email).count() == len(EMAILS)
     assert session.query(JobSuggestion).count() == len(SUGGESTIONS)
+    assert session.query(JobEvent).count() == len(EVENTS)
     session.close()
     assert _public_names(engine) == {PRIVATE_COMPANY}
 
