@@ -11,6 +11,7 @@ import { Forbidden } from "./pages/Forbidden";
 import { JobFinder } from "./pages/JobFinder";
 import { JobsAdmin } from "./pages/JobsAdmin";
 import { Login } from "./pages/Login";
+import { Schedule } from "./pages/Schedule";
 
 export default function App() {
   return (
@@ -30,6 +31,14 @@ export default function App() {
           element={
             <RequireReader>
               <Dashboard />
+            </RequireReader>
+          }
+        />
+        <Route
+          path="schedule"
+          element={
+            <RequireReader>
+              <Schedule />
             </RequireReader>
           }
         />
