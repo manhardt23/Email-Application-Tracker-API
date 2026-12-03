@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.server import StreamableHTTPASGIApp
@@ -17,14 +17,19 @@ from app.mcp.auth import credential_is_valid
 from app.middleware.rate_limit import limiter
 
 _INSTRUCTIONS = (
-    "Read applications and manage job suggestions. "
+    "Read applications, manage job suggestions, and schedule job events. "
     "There is no job-finder profile. "
     "Set importance_score from 0 to 100 for how important it is that Jacob apply. "
     "The app does not calculate the score. "
     "Job-site logins are not available. "
+    "Event times with no offset are America/New_York. An offset is kept. "
+    "add_event returns the existing event when the job, type, and start match. "
     "This server cannot send or check email, run a backfill, manage users, "
-    "delete records, or change secrets."
+    "delete applications or emails, or change secrets. "
+    "remove_event deletes one job event."
 )
+
+_EVENT_TYPE = Literal["interview", "assessment", "application_due", "task_due", "other"]
 
 
 class McpBearerMiddleware:
@@ -161,6 +166,193 @@ def build_mcp() -> FastMCP:
             apply_url=apply_url,
             importance_score=importance_score,
         )
+
+    @mcp.tool()
+    def add_event(
+        event_type: Annotated[
+            _EVENT_TYPE,
+            Field(
+                description=(
+                    "interview, assessment, application_due, task_due, or other."
+                )
+            ),
+        ],
+        start: Annotated[
+            str,
+            Field(
+                description=(
+                    "Start or due time as an ISO datetime. "
+                    "A value with no offset is America/New_York. An offset is kept."
+                )
+            ),
+        ],
+        application_id: Annotated[
+            int | None,
+            Field(description="Tracker application id. This is the job."),
+        ] = None,
+        company: Annotated[
+            str | None,
+            Field(
+                description=(
+                    "Company name. Pass with title when application_id is omitted. "
+                    "If more than one job matches, the call fails and does not guess."
+                )
+            ),
+        ] = None,
+        title: Annotated[
+            str | None,
+            Field(description="Job title. Pass with company when application_id is omitted."),
+        ] = None,
+        end: Annotated[
+            str | None,
+            Field(
+                description=(
+                    "Optional end time as an ISO datetime. "
+                    "A value with no offset is America/New_York. An offset is kept."
+                )
+            ),
+        ] = None,
+        duration_minutes: Annotated[
+            int | None,
+            Field(ge=1, description="Optional duration in minutes, when there is no end time."),
+        ] = None,
+        notes: Annotated[str | None, Field(description="Optional notes.")] = None,
+        link: Annotated[
+            str | None, Field(description="Optional http or https link.")
+        ] = None,
+    ) -> dict:
+        """Add an interview, assessment, or due date on a tracker job.
+
+        The same job, event type, and start time returns the existing event.
+        """
+        return tool_impls.add_event(
+            event_type=event_type,
+            start=start,
+            application_id=application_id,
+            company=company,
+            title=title,
+            end=end,
+            duration_minutes=duration_minutes,
+            notes=notes,
+            link=link,
+        )
+
+    @mcp.tool()
+    def update_event(
+        event_id: Annotated[int, Field(ge=1, description="Event id.")],
+        event_type: Annotated[
+            _EVENT_TYPE | None,
+            Field(description="New type. Omit to leave it."),
+        ] = None,
+        start: Annotated[
+            str | None,
+            Field(
+                description=(
+                    "New start or due time, ISO. "
+                    "No offset means America/New_York. Omit to leave it."
+                )
+            ),
+        ] = None,
+        end: Annotated[
+            str | None,
+            Field(
+                description=(
+                    "New end time, ISO. No offset means America/New_York. "
+                    "Pass an empty string to clear it. Omit to leave it."
+                )
+            ),
+        ] = None,
+        duration_minutes: Annotated[
+            int | None,
+            Field(ge=1, description="New duration in minutes. Omit to leave it."),
+        ] = None,
+        notes: Annotated[
+            str | None,
+            Field(description="New notes. Pass an empty string to clear them. Omit to leave them."),
+        ] = None,
+        link: Annotated[
+            str | None,
+            Field(
+                description=(
+                    "New http or https link. Pass an empty string to clear it. Omit to leave it."
+                )
+            ),
+        ] = None,
+    ) -> dict:
+        """Update one job event. Does not delete it."""
+        return tool_impls.update_event(
+            event_id,
+            event_type=event_type,
+            start=start,
+            end=end,
+            duration_minutes=duration_minutes,
+            notes=notes,
+            link=link,
+        )
+
+    @mcp.tool()
+    def list_events(
+        application_id: Annotated[
+            int | None,
+            Field(description="Only events for this tracker application id."),
+        ] = None,
+        company: Annotated[
+            str | None,
+            Field(
+                description=(
+                    "Company name. Pass with title to filter to one job. "
+                    "If more than one job matches, the call fails and does not guess."
+                )
+            ),
+        ] = None,
+        title: Annotated[
+            str | None,
+            Field(description="Job title. Pass with company to filter to one job."),
+        ] = None,
+        event_type: Annotated[
+            _EVENT_TYPE | None,
+            Field(description="Only this type. Omit for every type."),
+        ] = None,
+        range_start: Annotated[
+            str | None,
+            Field(
+                description=(
+                    "Include events at or after this ISO time. "
+                    "No offset means America/New_York."
+                )
+            ),
+        ] = None,
+        range_end: Annotated[
+            str | None,
+            Field(
+                description=(
+                    "Include events at or before this ISO time. "
+                    "No offset means America/New_York."
+                )
+            ),
+        ] = None,
+        upcoming: Annotated[
+            bool,
+            Field(description="When true, only events that have not started yet."),
+        ] = False,
+    ) -> dict:
+        """List job events. Filter by job, type, date range, or upcoming only."""
+        return tool_impls.list_events(
+            application_id=application_id,
+            company=company,
+            title=title,
+            event_type=event_type,
+            range_start=range_start,
+            range_end=range_end,
+            upcoming=upcoming,
+        )
+
+    @mcp.tool()
+    def remove_event(
+        event_id: Annotated[int, Field(ge=1, description="Event id.")],
+    ) -> dict:
+        """Delete one job event. Does not delete the application."""
+        return tool_impls.remove_event(event_id)
 
     return mcp
 

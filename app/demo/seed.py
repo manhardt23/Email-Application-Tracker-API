@@ -16,7 +16,8 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.db.demo_schema import DemoSchemaError, bind_demo_schema, session_uses_demo_schema
-from app.db.models import Application, Company, Email, EmailAnalysis, JobSuggestion
+from app.db.models import Application, Company, Email, EmailAnalysis, JobEvent, JobSuggestion
+from app.services.job_events import NEW_YORK
 
 logger = logging.getLogger(__name__)
 
@@ -103,6 +104,50 @@ EMAILS = (
     },
 )
 
+# Times are wall-clock America/New_York, stored timezone-aware.
+EVENTS = (
+    {
+        "company": "Northwind Traders",
+        "position": "Operations Analyst",
+        "event_type": "interview",
+        "days_ahead": 3,
+        "hour": 14,
+        "duration_minutes": 45,
+        "notes": "Sample interview for the public demo.",
+        "link": "https://meet.northwind.example/sample-interview",
+    },
+    {
+        "company": "Contoso Ltd",
+        "position": "Software Engineer",
+        "event_type": "assessment",
+        "days_ahead": 5,
+        "hour": 10,
+        "duration_minutes": 90,
+        "notes": "Sample assessment. Not a real employer.",
+        "link": "https://assess.contoso.example/sample",
+    },
+    {
+        "company": "Fabrikam Inc",
+        "position": "Product Manager",
+        "event_type": "application_due",
+        "days_ahead": 7,
+        "hour": 17,
+        "duration_minutes": None,
+        "notes": "Sample application due date.",
+        "link": None,
+    },
+    {
+        "company": "Northwind Traders",
+        "position": "Operations Analyst",
+        "event_type": "task_due",
+        "days_ahead": 1,
+        "hour": 9,
+        "duration_minutes": None,
+        "notes": "Sample task due for the public demo.",
+        "link": "https://tasks.northwind.example/sample-task",
+    },
+)
+
 SUGGESTIONS = (
     {
         "title": "Data Analyst",
@@ -137,7 +182,7 @@ def _truncate(session: Session) -> None:
         session.execute(
             text(
                 "TRUNCATE TABLE "
-                "demo.email_analyses, demo.emails, demo.applications, "
+                "demo.email_analyses, demo.emails, demo.job_events, demo.applications, "
                 "demo.job_suggestions, demo.companies, demo.worker_runs "
                 "RESTART IDENTITY CASCADE"
             )
@@ -146,6 +191,7 @@ def _truncate(session: Session) -> None:
     for table in (
         "email_analyses",
         "emails",
+        "job_events",
         "applications",
         "job_suggestions",
         "companies",
@@ -173,6 +219,31 @@ def _load_seed(session: Session, now: datetime) -> None:
         session.add(application)
         session.flush()
         applications[(row["company"], row["position"])] = application
+
+    for row in EVENTS:
+        application = applications[(row["company"], row["position"])]
+        local_day = (now.astimezone(NEW_YORK) + timedelta(days=row["days_ahead"])).replace(
+            hour=row["hour"],
+            minute=0,
+            second=0,
+            microsecond=0,
+        )
+        start_at = local_day if local_day.tzinfo is not None else local_day.replace(tzinfo=NEW_YORK)
+        duration = row["duration_minutes"]
+        end_at = start_at + timedelta(minutes=duration) if duration else None
+        session.add(
+            JobEvent(
+                application_id=application.id,
+                event_type=row["event_type"],
+                start_or_due=start_at,
+                end_at=end_at,
+                duration_minutes=duration,
+                notes=row["notes"],
+                link_url=row["link"],
+                source="manual",
+            )
+        )
+    session.flush()
 
     for row in EMAILS:
         email = Email(
