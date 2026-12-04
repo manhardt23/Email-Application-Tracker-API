@@ -7,6 +7,21 @@ type JwtPayload = {
   demo?: boolean;
 };
 
+/** Cache partition for the JWT in local storage.
+
+The demo session and a real account share this app, and both use the same
+integer ids. Demo rows must not stay in the cache after a real login.
+*/
+export function sessionCacheScopeFromPayload(payload: JwtPayload | null): string {
+  if (payload?.demo === true) {
+    return "demo";
+  }
+  if (payload?.sub) {
+    return `user:${payload.sub}`;
+  }
+  return "signed-out";
+}
+
 function decodePayload(token: string): JwtPayload | null {
   try {
     const parts = token.split(".");
@@ -19,6 +34,14 @@ function decodePayload(token: string): JwtPayload | null {
   } catch {
     return null;
   }
+}
+
+export function sessionCacheScope(): string {
+  const token = getToken();
+  if (!token) {
+    return "signed-out";
+  }
+  return sessionCacheScopeFromPayload(decodePayload(token));
 }
 
 export function isDemoSession(): boolean {
