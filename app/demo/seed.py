@@ -146,6 +146,16 @@ EVENTS = (
         "notes": "Sample task due for the public demo.",
         "link": "https://tasks.northwind.example/sample-task",
     },
+    {
+        "company": "Fabrikam Inc",
+        "position": "Product Manager",
+        "event_type": "other",
+        "days_ahead": 4,
+        "hour": 11,
+        "duration_minutes": 30,
+        "notes": "Sample follow-up for the public demo.",
+        "link": "https://notes.fabrikam.example/sample-follow-up",
+    },
 )
 
 SUGGESTIONS = (
