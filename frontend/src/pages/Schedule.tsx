@@ -37,8 +37,8 @@ const TYPE_STYLE: Record<JobEventType, { fg: string; bg: string; border: string 
   interview: { fg: "#4338ca", bg: "#eef2ff", border: "#c7d2fe" },
   assessment: { fg: "#b45309", bg: "#fff7ea", border: "#fde68a" },
   application_due: { fg: "#b91c1c", bg: "#fef2f2", border: "#fecaca" },
-  task_due: { fg: "#1d4ed8", bg: "#eff4ff", border: "#bfdbfe" },
-  other: { fg: "#57534e", bg: "#efedec", border: "#d6d3d1" },
+  task_due: { fg: "#0f766e", bg: "#f0fdfa", border: "#99f6e4" },
+  other: { fg: "#6d28d9", bg: "#f5f3ff", border: "#ddd6fe" },
 };
 
 type Draft = {
@@ -307,6 +307,12 @@ export function Schedule() {
             </div>
           }
         />
+        <div className="mb-3 flex flex-wrap items-center gap-1.5" aria-label="Event types">
+          <span className="text-[11px] font-semibold uppercase tracking-wide text-text-3">Types</span>
+          {(Object.keys(TYPE_LABEL) as JobEventType[]).map((type) => (
+            <TypePill key={type} type={type} />
+          ))}
+        </div>
         {month.isLoading ? (
           <Skeleton className="h-[280px] w-full" />
         ) : month.isError ? (
