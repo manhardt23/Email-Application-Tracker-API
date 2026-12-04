@@ -18,6 +18,12 @@ assert.notEqual(demo.applications.detail(1)[0], admin.applications.detail(1)[0])
 assert.deepEqual(demo.applications.detail(1).slice(0, 2), [...demo.applications.all]);
 assert.deepEqual(admin.applications.list("", "", 0).slice(0, 2), [...admin.applications.all]);
 assert.deepEqual(demo.dashboard.overTime(30, "week").slice(0, 2), [...demo.dashboard.all]);
+assert.notEqual(demo.events.list(true, "", "")[0], admin.events.list(true, "", "")[0]);
+assert.deepEqual(demo.events.list(true, "", "").slice(0, 2), [...demo.events.all]);
+assert.notEqual(
+  [...demo.applications.all, "event-options"][0],
+  [...admin.applications.all, "event-options"][0],
+);
 assert.equal(sessionCacheScopeFromPayload(null), "signed-out");
 assert.equal(sessionCacheScopeFromPayload({ demo: true, sub: "admin", role: "admin" }), "demo");
 

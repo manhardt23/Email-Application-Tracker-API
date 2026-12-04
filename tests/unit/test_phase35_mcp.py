@@ -29,6 +29,10 @@ TOOL_NAMES = {
     "list_job_suggestions",
     "create_job_suggestion",
     "update_job_suggestion",
+    "add_event",
+    "update_event",
+    "list_events",
+    "remove_event",
 }
 
 

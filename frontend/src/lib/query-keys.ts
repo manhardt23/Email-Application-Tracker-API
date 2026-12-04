@@ -2,8 +2,8 @@ import { sessionCacheScope } from "./auth";
 
 /** Centralized React Query keys so mutations can invalidate precisely.
 
-Every key starts with the session scope. The demo seed and a real account
-both use application id 1, and this cache keeps entries for 30 seconds, so an
+Every key starts with the session scope. The demo seed restarts application
+and event ids at 1, and this cache keeps entries for 30 seconds, so an
 unscoped entry would let a demo row be saved or deleted as the real one.
 */
 export function createQueryKeys(scope: string) {
@@ -43,6 +43,11 @@ export function createQueryKeys(scope: string) {
     finder: {
       suggestions: key(["finder", "suggestions"]),
     },
+    events: {
+      all: key(["events"]),
+      list: (upcoming: boolean, rangeStart: string, rangeEnd: string) =>
+        key(["events", "list", upcoming, rangeStart, rangeEnd]),
+    },
     stats: key(["stats"]),
   };
 }
@@ -72,6 +77,9 @@ export const queryKeys = {
   },
   get finder() {
     return liveKeys().finder;
+  },
+  get events() {
+    return liveKeys().events;
   },
   get stats() {
     return liveKeys().stats;

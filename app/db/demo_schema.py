@@ -17,6 +17,7 @@ from app.db.database import Base
 from app.db.ensure_schema import (
     FINDER_PROFILE_MIGRATION,
     IMPORTANCE_SCORE_MIGRATION,
+    JOB_EVENTS_MIGRATION,
     _statements,
 )
 
@@ -110,7 +111,11 @@ def _apply_demo_migrations(engine: Engine) -> None:
         shown = connection.execute(text("SHOW search_path")).scalar()
         if not search_path_is_demo_only("" if shown is None else str(shown)):
             raise DemoSchemaError(f"search_path is {shown!r}")
-        for name in (FINDER_PROFILE_MIGRATION, IMPORTANCE_SCORE_MIGRATION):
+        for name in (
+            FINDER_PROFILE_MIGRATION,
+            IMPORTANCE_SCORE_MIGRATION,
+            JOB_EVENTS_MIGRATION,
+        ):
             script = (migrations / name).read_text()
             for statement in _statements(script):
                 connection.execute(text(statement))

@@ -6,6 +6,7 @@ import { HealthIndicator } from "./HealthIndicator";
 
 const TITLES: { match: (path: string) => boolean; label: string }[] = [
   { match: (p) => p === "/", label: "Dashboard" },
+  { match: (p) => p.startsWith("/schedule"), label: "Schedule" },
   { match: (p) => p.startsWith("/applications"), label: "Applications" },
   { match: (p) => p.startsWith("/emails"), label: "Emails" },
   { match: (p) => p.startsWith("/finder"), label: "Job finder" },

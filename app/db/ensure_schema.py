@@ -13,6 +13,32 @@ logger = logging.getLogger(__name__)
 _MIGRATIONS = Path(__file__).resolve().parents[2] / "migrations"
 FINDER_PROFILE_MIGRATION = "005_drop_finder_profile.sql"
 IMPORTANCE_SCORE_MIGRATION = "006_job_importance_score.sql"
+JOB_EVENTS_MIGRATION = "007_job_events.sql"
+
+_SQLITE_JOB_EVENTS = """
+CREATE TABLE job_events (
+    id INTEGER PRIMARY KEY,
+    application_id INTEGER NOT NULL REFERENCES applications(id) ON DELETE CASCADE,
+    event_type VARCHAR(32) NOT NULL CHECK (
+        event_type IN (
+            'interview',
+            'assessment',
+            'application_due',
+            'task_due',
+            'other'
+        )
+    ),
+    start_or_due TIMESTAMP NOT NULL,
+    end_at TIMESTAMP,
+    duration_minutes INTEGER CHECK (duration_minutes IS NULL OR duration_minutes > 0),
+    notes TEXT,
+    link_url VARCHAR(2000),
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    source VARCHAR(16) NOT NULL CHECK (source IN ('manual', 'mcp')),
+    CONSTRAINT uq_job_event_job_type_start UNIQUE (application_id, event_type, start_or_due)
+)
+"""
 
 
 def _statements(script: str) -> list[str]:
@@ -104,3 +130,42 @@ def _sqlite_importance_statements(engine: Engine, script: str) -> list[str]:
         return []
     # SQLite parses `IF NOT EXISTS` on CREATE TABLE, not on ADD COLUMN.
     return [alter.replace("IF NOT EXISTS ", "", 1)]
+
+
+def apply_job_events(engine: Engine) -> None:
+    """Run migrations/007_job_events.sql.
+
+    create_all does not ALTER an existing database. A database that already
+    has ``applications`` does not gain ``job_events``, or the ON DELETE
+    CASCADE, until this migration runs. Events have no meaning without the
+    job, so deleting an application removes its events.
+
+    Postgres runs the migration file. SQLite tests use the same table without
+    ``SERIAL`` or ``TIMESTAMPTZ``, which SQLite rejects.
+    """
+    script = (_MIGRATIONS / JOB_EVENTS_MIGRATION).read_text()
+    if engine.dialect.name == "postgresql":
+        statements = _statements(script)
+    else:
+        statements = _sqlite_job_event_statements(engine)
+    if not statements:
+        return
+    with engine.begin() as connection:
+        for statement in statements:
+            connection.execute(text(statement))
+    logger.info("Applied %s", JOB_EVENTS_MIGRATION)
+
+
+def _sqlite_job_event_statements(engine: Engine) -> list[str]:
+    inspector = inspect(engine)
+    tables = set(inspector.get_table_names())
+    statements: list[str] = []
+    if "job_events" not in tables:
+        statements.append(_SQLITE_JOB_EVENTS.strip())
+    statements.append(
+        "CREATE INDEX IF NOT EXISTS ix_job_events_application_id ON job_events (application_id)"
+    )
+    statements.append(
+        "CREATE INDEX IF NOT EXISTS ix_job_events_start_or_due ON job_events (start_or_due)"
+    )
+    return statements
