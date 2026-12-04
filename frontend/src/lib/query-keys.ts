@@ -1,4 +1,20 @@
-/** Centralized React Query keys so mutations can invalidate precisely. */
+import { sessionCacheScope } from "./auth";
+
+/** Centralized React Query keys so mutations can invalidate precisely.
+
+Schedule keys include the session. The demo seed and a real account both start
+event and job ids at 1, and this cache keeps entries for 30 seconds. An
+unscoped key would let a sample event be saved or deleted as the real one.
+*/
+export function eventQueryKeys(scope: string) {
+  return {
+    all: [scope, "events"] as const,
+    list: (upcoming: boolean, rangeStart: string, rangeEnd: string) =>
+      [scope, "events", "list", upcoming, rangeStart, rangeEnd] as const,
+    applications: [scope, "events", "applications"] as const,
+  };
+}
+
 export const queryKeys = {
   auth: {
     me: ["auth", "me"] as const,
@@ -34,10 +50,8 @@ export const queryKeys = {
   finder: {
     suggestions: ["finder", "suggestions"] as const,
   },
-  events: {
-    all: ["events"] as const,
-    list: (upcoming: boolean, rangeStart: string, rangeEnd: string) =>
-      ["events", "list", upcoming, rangeStart, rangeEnd] as const,
+  get events() {
+    return eventQueryKeys(sessionCacheScope());
   },
   stats: ["stats"] as const,
 };

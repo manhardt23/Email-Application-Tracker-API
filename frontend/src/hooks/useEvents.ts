@@ -22,7 +22,7 @@ export function useJobEvents(upcoming: boolean, rangeStart = "", rangeEnd = "") 
 
 export function useEventApplications() {
   return useQuery({
-    queryKey: [...queryKeys.applications.all, "event-options"] as const,
+    queryKey: queryKeys.events.applications,
     queryFn: async () =>
       (
         await api.get<Paginated<Application>>("/applications", {
