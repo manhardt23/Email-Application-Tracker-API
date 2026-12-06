@@ -440,19 +440,43 @@ def run(
             if isinstance(failed_uids, list) and failed_uids:
                 # A newer message in this batch was saved. Leaving the cursor
                 # at that UID would skip the one whose fetch timed out.
-                retry_cursor = min(failed_uids) - 1
+                # Holding it there forever is the other failure: the next
+                # check asks for the same oldest window, so a message that
+                # times out on every run hides everything past the limit.
+                # Retry while this run stored something new. If the window
+                # was already stored and that same UID fails again, step
+                # over it so later mail is read.
+                lowest_failed = min(failed_uids)
+                retry_cursor = lowest_failed - 1
                 if retry_cursor < cursor_uid:
                     retry_cursor = cursor_uid
-                logger.warning(
-                    (
-                        "run_id=%s IMAP fetch failed for uid(s)=%s; "
-                        "cursor stays at %d so they are retried"
-                    ),
-                    run_id,
-                    ",".join(str(uid) for uid in sorted(failed_uids)),
-                    retry_cursor,
+                stalled = (
+                    saved == 0
+                    and highest_uid > lowest_failed
+                    and retry_cursor == cursor_uid
                 )
-                worker_run.last_processed_uid = retry_cursor
+                if stalled:
+                    logger.warning(
+                        (
+                            "run_id=%s IMAP fetch failed again for uid=%s and "
+                            "saved nothing new; cursor moves to %d so later mail is read"
+                        ),
+                        run_id,
+                        lowest_failed,
+                        lowest_failed,
+                    )
+                    worker_run.last_processed_uid = lowest_failed
+                else:
+                    logger.warning(
+                        (
+                            "run_id=%s IMAP fetch failed for uid(s)=%s; "
+                            "cursor stays at %d so they are retried"
+                        ),
+                        run_id,
+                        ",".join(str(uid) for uid in sorted(failed_uids)),
+                        retry_cursor,
+                    )
+                    worker_run.last_processed_uid = retry_cursor
             else:
                 worker_run.last_processed_uid = highest_uid
         run_repo.complete(worker_run, emails_fetched, applications_found, saved)

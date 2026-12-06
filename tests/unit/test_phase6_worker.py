@@ -686,3 +686,95 @@ def test_run_keeps_cursor_before_a_failed_fetch(mock_gs):
     assert result == EXIT_OK
     assert infra["run_obj"].last_processed_uid == 8
     email_repo.create.assert_called_once()
+
+
+@patch("app.worker.get_settings")
+def test_repeated_failed_fetch_does_not_pin_the_cursor(mock_gs):
+    """A UID that times out again, after its neighbors were saved, must not stall the inbox.
+
+    The first failure keeps the cursor in front of that UID. The next check
+    fetches the same oldest window. If the UID still fails and nothing new
+    was stored, mail past the limit would never be read.
+    """
+    infra = _patch_worker_infra()
+    mock_gs.return_value = infra["settings"]
+    infra["run_repo"].get_latest_processed_run.return_value = SimpleNamespace(
+        last_processed_uid=8,
+        finished_at=datetime.now(UTC),
+    )
+    already_saved = SimpleNamespace(
+        uid="10",
+        message_id="<saved@example.com>",
+        date=datetime(2026, 11, 30, tzinfo=UTC),
+        sender="hr@acme.com",
+        subject="Application received",
+        body="Thank you for applying.",
+        is_application=None,
+        company=None,
+        position=None,
+        stage=None,
+    )
+    infra["processor"].email_list = [already_saved]
+    infra["processor"].failed_uids = [9]
+
+    email_repo = MagicMock()
+    email_repo.exists.return_value = True
+
+    with patch("app.worker.models"), \
+         patch("app.worker.SessionLocal", return_value=infra["session"]), \
+         patch("app.worker.WorkerRunRepository", return_value=infra["run_repo"]), \
+         patch("app.worker.EmailRepository", return_value=email_repo), \
+         patch("app.worker.CompanyRepository"), \
+         patch("app.worker.ApplicationRepository"), \
+         patch("app.worker.AnalysisRepository"), \
+         patch("app.worker.build_classifier"), \
+         patch("app.worker.EmailProcessor", return_value=infra["processor"]):
+        result = run()
+
+    assert result == EXIT_OK
+    assert infra["run_obj"].last_processed_uid == 9
+    email_repo.create.assert_not_called()
+
+
+@patch("app.worker.get_settings")
+def test_first_failed_fetch_is_retried_when_later_mail_is_new(mock_gs):
+    """The first timeout still retries, even when the cursor already sits in front of it."""
+    infra = _patch_worker_infra()
+    mock_gs.return_value = infra["settings"]
+    infra["run_repo"].get_latest_processed_run.return_value = SimpleNamespace(
+        last_processed_uid=8,
+        finished_at=datetime.now(UTC),
+    )
+    fresh = SimpleNamespace(
+        uid="10",
+        message_id="<new@example.com>",
+        date=datetime(2026, 11, 30, tzinfo=UTC),
+        sender="hr@acme.com",
+        subject="Application received",
+        body="Thank you for applying.",
+        is_application=None,
+        company=None,
+        position=None,
+        stage=None,
+    )
+    infra["processor"].email_list = [fresh]
+    infra["processor"].failed_uids = [9]
+
+    email_repo = MagicMock()
+    email_repo.exists.return_value = False
+    email_repo.create.return_value = SimpleNamespace(id=7)
+
+    with patch("app.worker.models"), \
+         patch("app.worker.SessionLocal", return_value=infra["session"]), \
+         patch("app.worker.WorkerRunRepository", return_value=infra["run_repo"]), \
+         patch("app.worker.EmailRepository", return_value=email_repo), \
+         patch("app.worker.CompanyRepository"), \
+         patch("app.worker.ApplicationRepository"), \
+         patch("app.worker.AnalysisRepository"), \
+         patch("app.worker.build_classifier"), \
+         patch("app.worker.EmailProcessor", return_value=infra["processor"]):
+        result = run()
+
+    assert result == EXIT_OK
+    assert infra["run_obj"].last_processed_uid == 8
+    email_repo.create.assert_called_once()
