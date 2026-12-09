@@ -1,7 +1,7 @@
 """Phase 43 — link incoming applications, and delete one without its emails.
 
 Punctuation and spacing use the same normalize_label as the job finder.
-Unknown company or title still creates or reuses the Unknown row.
+An unknown employer does not create a row. A different real title does.
 """
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -86,7 +86,7 @@ def test_promote_links_same_company_and_title_with_different_punctuation(client,
     assert stored.position == "Sr. Software Engineer"
 
 
-def test_promote_links_the_only_application_when_title_differs(client, db):
+def test_promote_different_title_creates_its_own_application(client, db):
     company = _seed_company(db, "Acme, Inc.")
     application = _seed_application(db, company, "Software Engineer")
     db.commit()
@@ -102,11 +102,12 @@ def test_promote_links_the_only_application_when_title_differs(client, db):
 
     assert resp.status_code == 200
     payload = resp.json()
-    assert payload["created"] is False
-    assert payload["application_id"] == application.id
+    assert payload["created"] is True
+    assert payload["application_id"] != application.id
+    assert payload["position"] == "Backend Engineer"
     db.expire_all()
-    assert db.query(Application).count() == 1
-    stored = db.query(Application).one()
+    assert db.query(Application).count() == 2
+    stored = db.get(Application, application.id)
     assert stored.company.name == "Acme, Inc."
     assert stored.position == "Software Engineer"
 
@@ -155,13 +156,11 @@ def test_unknown_does_not_attach_to_a_real_company(client, db):
 
     assert resp.status_code == 200
     payload = resp.json()
-    assert payload["created"] is True
-    assert payload["application_id"] != real.id
-    assert payload["company_name"] == UNKNOWN_COMPANY
+    assert payload["created"] is False
+    assert payload["application_id"] is None
+    assert payload["needs_review"] is True
     db.expire_all()
-    unknown = db.get(Application, payload["application_id"])
-    assert unknown.company.name == UNKNOWN_COMPANY
-    assert unknown.position == "Engineer"
+    assert db.query(Application).count() == 1
     assert db.get(Application, real.id).company.name == "Acme"
 
     again = _seed_email(
@@ -174,7 +173,9 @@ def test_unknown_does_not_attach_to_a_real_company(client, db):
     reused = client.post(f"/api/v1/emails/{again.id}/promote", json={})
     assert reused.status_code == 200
     assert reused.json()["created"] is False
-    assert reused.json()["application_id"] == unknown.id
+    assert reused.json()["application_id"] is None
+    db.expire_all()
+    assert db.query(Application).count() == 1
 
     other = _seed_email(
         db,
@@ -186,12 +187,13 @@ def test_unknown_does_not_attach_to_a_real_company(client, db):
     title_resp = client.post(f"/api/v1/emails/{other.id}/promote", json={})
     assert title_resp.status_code == 200
     title_payload = title_resp.json()
-    assert title_payload["created"] is True
-    assert title_payload["application_id"] != real.id
-    assert title_payload["position"] == UNKNOWN_POSITION
+    assert title_payload["created"] is False
+    assert title_payload["application_id"] == real.id
+    assert title_payload["needs_review"] is False
     assert title_payload["company_name"] == "Acme"
     db.expire_all()
     assert db.get(Application, real.id).position == "Engineer"
+    assert db.query(Application).count() == 1
 
 
 def test_delete_application_unlinks_emails_and_leaves_them(client, db):

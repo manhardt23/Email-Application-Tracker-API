@@ -158,6 +158,10 @@ export type EmailRow = {
   confidence: string | null;
   needs_review: boolean | null;
   application_id?: number | null;
+  review_candidates?: {
+    application_ids: number[];
+    suggestion_ids: number[];
+  } | null;
 };
 
 export type PromoteRequest = {
@@ -168,11 +172,16 @@ export type PromoteRequest = {
 
 export type PromoteResponse = {
   email_id: number;
-  application_id: number;
+  application_id: number | null;
   created: boolean;
   company_name: string;
   position: string;
   stage: string;
+  needs_review?: boolean;
+  review_candidates?: {
+    application_ids: number[];
+    suggestion_ids: number[];
+  } | null;
 };
 
 export type LinkEmailRequest = {

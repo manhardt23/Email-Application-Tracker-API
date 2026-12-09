@@ -1,8 +1,9 @@
 """Behavior tests for linking an application email.
 
-The worker and POST /emails/{id}/promote share one rule: same normalized
-company and title links, a lone application at that company links when the
-title differs, and unknown company or title never uses that company-only rule.
+The worker and POST /emails/{id}/promote share one rule: the same normalized
+company and title links. A different real title is its own application.
+A missing employer does not create a row. A missing title links only when
+one open application at that company is inside the recent window.
 """
 
 from datetime import UTC, datetime
@@ -13,7 +14,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.db.models import Application, Base, Company, Email, EmailAnalysis
-from app.services.application_matcher import UNKNOWN_COMPANY, UNKNOWN_POSITION
+from app.services.application_matcher import UNKNOWN_COMPANY
 from app.services.email_service import EmailData
 
 
@@ -245,7 +246,7 @@ def test_promote_unmatched_title_with_two_applications_creates_a_new_one(client,
     email = _seed_email(
         db,
         company="Acme",
-        position="Staff Engineer",
+        position="Product Manager",
         stage="applied",
         message_id="p44-third",
         uid="4404",
@@ -261,9 +262,9 @@ def test_promote_unmatched_title_with_two_applications_creates_a_new_one(client,
     assert db.query(Application).count() == 3
     created = db.get(Application, resp.json()["application_id"])
     assert created.company_id == company.id
-    assert created.position == "Staff Engineer"
+    assert created.position == "Product Manager"
     titles = {row.position for row in db.query(Application).all()}
-    assert titles == {"Engineer", "Senior Engineer", "Staff Engineer"}
+    assert titles == {"Engineer", "Senior Engineer", "Product Manager"}
 
 
 def test_promote_different_title_links_the_only_application(client, db):
@@ -311,13 +312,13 @@ def test_promote_blank_company_and_title_do_not_use_the_company_only_rule(client
     first = _promote(client, blank)
 
     assert first.status_code == 200
-    assert first.json()["created"] is True
-    assert first.json()["application_id"] != only.id
-    assert first.json()["company_name"] == UNKNOWN_COMPANY
-    assert first.json()["position"] == UNKNOWN_POSITION
+    assert first.json()["created"] is False
+    assert first.json()["application_id"] is None
+    assert first.json()["needs_review"] is True
     db.expire_all()
     assert db.get(Application, only.id).position == "Engineer"
     assert db.get(Application, only.id).company.name == "Acme"
+    assert db.query(Application).count() == 1
 
     again = _seed_email(
         db,
@@ -332,9 +333,9 @@ def test_promote_blank_company_and_title_do_not_use_the_company_only_rule(client
     second = _promote(client, again)
     assert second.status_code == 200
     assert second.json()["created"] is False
-    assert second.json()["application_id"] == first.json()["application_id"]
+    assert second.json()["application_id"] is None
     db.expire_all()
-    assert db.query(Application).count() == 2
+    assert db.query(Application).count() == 1
 
 
 def test_promote_blank_title_does_not_attach_to_the_only_application(client, db):
@@ -356,11 +357,13 @@ def test_promote_blank_title_does_not_attach_to_the_only_application(client, db)
     resp = _promote(client, email)
 
     assert resp.status_code == 200
-    assert resp.json()["created"] is True
-    assert resp.json()["application_id"] not in {only.id, other.id}
-    assert resp.json()["position"] == UNKNOWN_POSITION
-    assert resp.json()["company_name"] == "Acme"
+    assert resp.json()["created"] is False
+    assert resp.json()["application_id"] is None
+    assert resp.json()["needs_review"] is True
+    candidates = resp.json()["review_candidates"]["application_ids"]
+    assert set(candidates) == {only.id, other.id}
     db.expire_all()
+    assert db.query(Application).count() == 2
     assert db.get(Application, only.id).position == "Engineer"
     assert db.get(Application, other.id).position == "Designer"
 
@@ -383,13 +386,12 @@ def test_promote_unknown_company_does_not_use_the_company_only_rule(client, db):
     resp = _promote(client, email)
 
     assert resp.status_code == 200
-    assert resp.json()["created"] is True
-    assert resp.json()["application_id"] != existing.id
-    assert resp.json()["company_name"] == UNKNOWN_COMPANY
-    assert resp.json()["position"] == "Designer"
+    assert resp.json()["created"] is False
+    assert resp.json()["application_id"] is None
+    assert resp.json()["needs_review"] is True
     db.expire_all()
     assert db.get(Application, existing.id).position == "Engineer"
-    assert db.query(Application).count() == 2
+    assert db.query(Application).count() == 1
 
 
 def test_promote_company_names_do_not_match_as_substrings(client, db):
@@ -566,14 +568,12 @@ def test_promote_new_rejection_is_not_stored_as_applied(client, db):
     resp = _promote(client, email)
 
     assert resp.status_code == 200
-    assert resp.json()["created"] is True
+    assert resp.json()["created"] is False
+    assert resp.json()["application_id"] is None
+    assert resp.json()["needs_review"] is True
     assert resp.json()["stage"] == "rejected"
-    assert resp.json()["company_name"] == "Acme"
-    assert resp.json()["position"] == "Engineer"
     db.expire_all()
-    stored = db.query(Application).one()
-    assert stored.stage == "rejected"
-    assert stored.position == "Engineer"
+    assert db.query(Application).count() == 0
 
 
 def test_promote_second_historical_email_advances_the_new_application(client, db):
@@ -772,15 +772,13 @@ def test_worker_blank_company_and_title_do_not_attach_to_a_real_application(monk
 
     check = Session()
     try:
-        assert check.query(Application).count() == 2
+        assert check.query(Application).count() == 1
         stored = check.get(Application, only_id)
         assert stored.company.name == "Acme"
         assert stored.position == "Engineer"
-        linked = check.query(EmailAnalysis).one().application_id
-        assert linked != only_id
-        created = check.get(Application, linked)
-        assert created.company.name == UNKNOWN_COMPANY
-        assert created.position == UNKNOWN_POSITION
+        analysis = check.query(EmailAnalysis).one()
+        assert analysis.application_id is None
+        assert analysis.needs_review is True
     finally:
         check.close()
 
@@ -913,11 +911,11 @@ def test_worker_new_rejection_is_not_stored_as_applied(monkeypatch):
 
     check = Session()
     try:
-        assert check.query(Application).count() == 1
-        stored = check.query(Application).one()
-        assert stored.stage == "rejected"
-        assert stored.position == "Engineer"
-        assert stored.company.name == "Acme"
+        assert check.query(Application).count() == 0
+        analysis = check.query(EmailAnalysis).one()
+        assert analysis.application_id is None
+        assert analysis.needs_review is True
+        assert analysis.detected_stage == "rejected"
     finally:
         check.close()
 
@@ -1059,6 +1057,15 @@ def test_worker_newest_first_batch_advances_an_existing_application(monkeypatch)
 def test_worker_newest_first_batch_still_lets_a_later_rejection_win(monkeypatch):
     Session = _memory_session()
     worker_module = _bind_worker(monkeypatch, Session)
+    applied = _application_email(
+        message_id="<p44-order-applied@test>",
+        uid="4442",
+        company="Acme",
+        position="Engineer",
+        stage="applied",
+        when=datetime(2026, 1, 1, tzinfo=UTC),
+        body="Thank you for applying. We received your application.",
+    )
     rejection = _application_email(
         message_id="<p44-order-reject@test>",
         uid="4444",
@@ -1078,7 +1085,7 @@ def test_worker_newest_first_batch_still_lets_a_later_rejection_win(monkeypatch)
         body="We would like to schedule an interview.",
     )
 
-    assert _run_worker(monkeypatch, worker_module, [rejection, interview]) == 0
+    assert _run_worker(monkeypatch, worker_module, [rejection, interview, applied]) == 0
 
     check = Session()
     try:

@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, datetime
 from typing import Annotated
 
@@ -18,7 +19,8 @@ from app.middleware.rate_limit import EXPENSIVE_LIMIT, limiter
 from app.services.application_matcher import (
     UNKNOWN_COMPANY,
     UNKNOWN_POSITION,
-    match_or_create_application,
+    apply_link_review,
+    link_application_email,
 )
 
 router = APIRouter()
@@ -108,6 +110,28 @@ def _merge_promoted_stage(
     return current_stage
 
 
+def _review_candidates(analysis: EmailAnalysis | None) -> dict | None:
+    if analysis is None:
+        return None
+    raw = analysis.review_candidates
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    application_ids = data.get("application_ids") or []
+    suggestion_ids = data.get("suggestion_ids") or []
+    if not application_ids and not suggestion_ids:
+        return None
+    return {
+        "application_ids": [int(item) for item in application_ids],
+        "suggestion_ids": [int(item) for item in suggestion_ids],
+    }
+
+
 def flatten_email(email: Email) -> dict:
     a: EmailAnalysis | None = email.analysis
     return {
@@ -125,6 +149,7 @@ def flatten_email(email: Email) -> dict:
         "confidence": a.confidence if a else None,
         "needs_review": a.needs_review if a else None,
         "application_id": a.application_id if a else None,
+        "review_candidates": _review_candidates(a),
     }
 
 
@@ -209,16 +234,20 @@ def promote_email_to_application(
     app_repo = ApplicationRepository(db)
     analysis_repo = AnalysisRepository(db)
 
-    application, created = match_or_create_application(
+    result = link_application_email(
         company_repo,
         app_repo,
         company_name,
         position_name,
+        stage=stage_value,
+        received=email.received_date,
     )
+    application = result.application
+    created = result.created
 
-    current_stage = application.stage
-    previous_updated = application.last_updated
-    if stage_value:
+    if application is not None and stage_value:
+        current_stage = application.stage
+        previous_updated = application.last_updated
         merged = _merge_promoted_stage(
             current=current_stage,
             chosen=stage_value,
@@ -265,18 +294,32 @@ def promote_email_to_application(
         ):
             analysis.detected_stage = stage_value
 
-    analysis_repo.link_to_application(analysis, application.id)
+    apply_link_review(analysis, result)
+    if application is not None:
+        analysis_repo.link_to_application(analysis, application.id)
     db.commit()
-    db.refresh(application)
-
-    stored_company = application.company.name if application.company is not None else company_name
+    if application is not None:
+        db.refresh(application)
+        stored_company = (
+            application.company.name if application.company is not None else company_name
+        )
+        stored_position = application.position
+        stored_stage = application.stage
+        application_id = application.id
+    else:
+        stored_company = company_name
+        stored_position = position_name
+        stored_stage = stage_value
+        application_id = None
     return {
         "email_id": email.id,
-        "application_id": application.id,
+        "application_id": application_id,
         "created": created,
         "company_name": stored_company,
-        "position": application.position,
-        "stage": application.stage,
+        "position": stored_position,
+        "stage": stored_stage,
+        "needs_review": result.needs_review,
+        "review_candidates": result.candidates_payload(),
     }
 
 

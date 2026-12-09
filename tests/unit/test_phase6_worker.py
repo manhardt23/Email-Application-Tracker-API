@@ -480,11 +480,18 @@ def test_run_applies_stage_when_email_date_missing(mock_gs):
     email_repo = MagicMock()
     email_repo.exists.return_value = False
     email_repo.create.return_value = SimpleNamespace(id=7)
-    # The worker links through match_or_create_application. An unstubbed
-    # find_by_company_and_position() is truthy, so find_or_create never runs.
-    application = SimpleNamespace(id=3)
+    # A rejection does not create a row. It updates the application it matches.
+    application = SimpleNamespace(
+        id=3,
+        position="Engineer",
+        stage="applied",
+        notes=None,
+        applied_date=datetime(2020, 1, 1),
+        last_updated=datetime(2020, 1, 1),
+        company=SimpleNamespace(name="Acme", id=9),
+    )
     app_repo = MagicMock()
-    app_repo.get_all.return_value = []
+    app_repo.get_all.return_value = [application]
     app_repo.find_by_company_and_position.return_value = None
     app_repo.find_or_create.return_value = application
     company_repo = MagicMock()
@@ -531,7 +538,7 @@ def test_run_saves_email_when_sender_missing_or_fields_exceed_columns(mock_gs):
         is_application=True,
         company="C" * 300,
         position="P" * 600,
-        stage="rejected",
+        stage="applied",
         confidence="high",
     )
     infra["processor"].email_list = [email]
