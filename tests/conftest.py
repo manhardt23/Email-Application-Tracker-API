@@ -18,6 +18,8 @@ and ``require_admin`` with stubs.  Tests that want to exercise auth
 behaviour (401/403) should build their own app without these overrides
 or use the ``authed_client`` / ``viewer_client`` helpers from conftest.
 """
+from types import SimpleNamespace
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -115,3 +117,33 @@ def app(fresh_db):  # noqa: ARG001
 def client(app):
     """Synchronous TestClient for the overridden FastAPI app."""
     return TestClient(app)
+
+
+class IdleImapFetchFailureRepository:
+    """No stored timeouts. Worker tests that reload the module patch this again."""
+
+    def __init__(self, session):  # noqa: ANN001
+        return None
+
+    def deferred_uids(self, cursor_uid: int) -> list[int]:
+        return []
+
+    def note_timeout(self, uid: int, attempted_at):  # noqa: ANN001
+        return SimpleNamespace(
+            uid=int(uid),
+            attempt_count=1,
+            existed_before=False,
+            just_gave_up=False,
+            last_attempt_at=attempted_at,
+        )
+
+    def resolve(self, uid: int) -> None:
+        return None
+
+
+@pytest.fixture(autouse=True)
+def _idle_imap_fetch_failures(monkeypatch):
+    monkeypatch.setattr(
+        "app.worker.ImapFetchFailureRepository",
+        IdleImapFetchFailureRepository,
+    )

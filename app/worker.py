@@ -32,10 +32,12 @@ from datetime import UTC, datetime, timedelta
 from app.config import get_settings
 from app.db import models
 from app.db.database import SessionLocal, engine
+from app.db.ensure_schema import apply_imap_fetch_failures
 from app.db.repositories.analysis_repo import AnalysisRepository
 from app.db.repositories.application_repo import ApplicationRepository, as_naive_utc
 from app.db.repositories.company_repo import CompanyRepository
 from app.db.repositories.email_repo import EmailRepository
+from app.db.repositories.imap_fetch_failure_repo import ImapFetchFailureRepository
 from app.db.repositories.worker_run_repo import WorkerRunRepository
 from app.email_client.client import get_latest_uid, get_uid_received_date
 from app.llm.base import EmailClassification
@@ -178,6 +180,51 @@ def _resolve_uid_cursor(last_processed_uid: int, imap_timeout_seconds: int) -> i
     return last_processed_uid
 
 
+def _parse_uid(value) -> int | None:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _uid_list(values) -> list[int]:
+    if not isinstance(values, list):
+        return []
+    parsed: list[int] = []
+    for value in values:
+        uid = _parse_uid(value)
+        if uid is not None:
+            parsed.append(uid)
+    return parsed
+
+
+def _uids_in(emails) -> list[int]:
+    if not isinstance(emails, list):
+        return []
+    parsed: list[int] = []
+    for email in emails:
+        uid = _parse_uid(getattr(email, "uid", None))
+        if uid is not None:
+            parsed.append(uid)
+    return parsed
+
+
+def _record_timeouts(failure_repo, uids: list[int], attempted_at: datetime, run_id: int | None):
+    """Store each timeout. Log once when a UID reaches the attempt cap."""
+    notes = []
+    for uid in uids:
+        note = failure_repo.note_timeout(uid, attempted_at)
+        notes.append(note)
+        if note.just_gave_up:
+            logger.warning(
+                "run_id=%s giving up on IMAP uid=%s after %d failed attempts",
+                run_id,
+                note.uid,
+                note.attempt_count,
+            )
+    return notes
+
+
 def _validate_config(settings) -> str | None:
     """Return an error message if config is fatally invalid, else None."""
     valid_providers = ("groq", "ollama")
@@ -219,6 +266,7 @@ def run(
 
     try:
         models.Base.metadata.create_all(bind=engine)
+        apply_imap_fetch_failures(engine)
     except Exception as exc:
         logger.critical("Cannot connect to database: %s", exc)
         return EXIT_CONFIG
@@ -306,6 +354,10 @@ def run(
                 since_uid,
             )
 
+        failure_repo = ImapFetchFailureRepository(session)
+        deferred_uids = [] if backfill_mode else failure_repo.deferred_uids(cursor_uid)
+        window_failed: list[int] = []
+        window_uids: set[int] = set()
         classifier = build_classifier(settings)
         processor = EmailProcessor(classifier)
         processor.fetch_emails(
@@ -314,6 +366,10 @@ def run(
             from_date=backfill_from,
             to_date=backfill_to,
         )
+        window_failed = _uid_list(getattr(processor, "failed_uids", None))
+        window_uids = set(_uids_in(getattr(processor, "email_list", None)))
+        if deferred_uids:
+            processor.fetch_deferred_uids(deferred_uids)
         processor.analyze_emails()
         # Newest-first fetch would let a later applied email hide an earlier
         # interview or offer in this same batch. See _sort_chronologically.
@@ -328,12 +384,15 @@ def run(
         model_name = getattr(classifier, "model_name", "unknown")
 
         for email_data in processor.email_list:
-            try:
-                highest_uid = max(highest_uid, int(email_data.uid))
-            except (TypeError, ValueError):
+            uid_value = _parse_uid(getattr(email_data, "uid", None))
+            if uid_value is None:
                 logger.warning("run_id=%s invalid UID value=%r", run_id, email_data.uid)
+            elif uid_value in window_uids:
+                highest_uid = max(highest_uid, uid_value)
 
             if email_repo.exists(email_data.message_id, email_data.uid):
+                if uid_value is not None:
+                    failure_repo.resolve(uid_value)
                 logger.info(
                     "run_id=%s skipping as duplicate — message_id=%s uid=%s",
                     run_id,
@@ -430,55 +489,78 @@ def run(
                     # on the email row.
                     app_repo.update_stage(application, email_data.stage, received)
 
+            if uid_value is not None:
+                failure_repo.resolve(uid_value)
             session.commit()
             saved += 1
 
         emails_fetched = len(processor.email_list)
         applications_found = len(processor.application_emails)
         if not backfill_mode:
-            failed_uids = getattr(processor, "failed_uids", None)
-            if isinstance(failed_uids, list) and failed_uids:
-                # A newer message in this batch was saved. Leaving the cursor
-                # at that UID would skip the one whose fetch timed out.
-                # Holding it there forever is the other failure: the next
-                # check asks for the same oldest window, so a message that
-                # times out on every run hides everything past the limit.
-                # Retry while this run stored something new. If the window
-                # was already stored and that same UID fails again, step
-                # over it so later mail is read.
-                lowest_failed = min(failed_uids)
-                retry_cursor = lowest_failed - 1
-                if retry_cursor < cursor_uid:
-                    retry_cursor = cursor_uid
-                stalled = (
-                    saved == 0
-                    and highest_uid > lowest_failed
-                    and retry_cursor == cursor_uid
-                )
-                if stalled:
+            # "Saved nothing" is not a second failure. A UID is deferred only
+            # after a later run times out on a UID this table already recorded.
+            # An empty window or a window where every fetch failed holds the
+            # cursor. Deferred retries are recorded separately and cannot pull
+            # the cursor backward.
+            attempted_at = datetime.now(UTC)
+            if not window_uids:
+                worker_run.last_processed_uid = cursor_uid
+                if window_failed:
                     logger.warning(
                         (
-                            "run_id=%s IMAP fetch failed again for uid=%s and "
-                            "saved nothing new; cursor moves to %d so later mail is read"
+                            "run_id=%s IMAP fetch failed for uid(s)=%s; "
+                            "cursor stays at %d"
                         ),
                         run_id,
-                        lowest_failed,
-                        lowest_failed,
+                        ",".join(str(uid) for uid in sorted(set(window_failed))),
+                        cursor_uid,
                     )
-                    worker_run.last_processed_uid = lowest_failed
+                    _record_timeouts(failure_repo, window_failed, attempted_at, run_id)
+            else:
+                notes = _record_timeouts(
+                    failure_repo, window_failed, attempted_at, run_id
+                )
+                first_time = [note.uid for note in notes if not note.existed_before]
+                repeated = [note for note in notes if note.existed_before]
+                if first_time:
+                    proposed = max(cursor_uid, min(first_time) - 1)
                 else:
+                    proposed = max(cursor_uid, highest_uid)
+                if proposed < cursor_uid:
+                    proposed = cursor_uid
+                worker_run.last_processed_uid = proposed
+                if first_time:
                     logger.warning(
                         (
                             "run_id=%s IMAP fetch failed for uid(s)=%s; "
                             "cursor stays at %d so they are retried"
                         ),
                         run_id,
-                        ",".join(str(uid) for uid in sorted(failed_uids)),
-                        retry_cursor,
+                        ",".join(str(uid) for uid in sorted(first_time)),
+                        proposed,
                     )
-                    worker_run.last_processed_uid = retry_cursor
-            else:
-                worker_run.last_processed_uid = highest_uid
+                moved = [
+                    note.uid
+                    for note in repeated
+                    if note.uid <= proposed and not note.just_gave_up
+                ]
+                if moved:
+                    logger.warning(
+                        (
+                            "run_id=%s IMAP uid(s)=%s timed out again; "
+                            "cursor is %d and those uids stay deferred"
+                        ),
+                        run_id,
+                        ",".join(str(uid) for uid in sorted(moved)),
+                        proposed,
+                    )
+            already_recorded = set(window_failed)
+            deferred_failed = [
+                uid
+                for uid in _uid_list(getattr(processor, "failed_uids", None))
+                if uid not in already_recorded
+            ]
+            _record_timeouts(failure_repo, deferred_failed, attempted_at, run_id)
         run_repo.complete(worker_run, emails_fetched, applications_found, saved)
         session.commit()
 

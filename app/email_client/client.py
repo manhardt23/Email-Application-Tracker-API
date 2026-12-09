@@ -189,6 +189,56 @@ def fetch_emails_by_date_range(
         _close_mail(mail)
 
 
+def fetch_specific_uids(
+    uids: list[int],
+    failed_uids: list[int] | None = None,
+) -> list[dict]:
+    """Fetch these UIDs directly, outside the per-run search window.
+
+    A transient connection failure records every requested UID as failed and
+    returns nothing, so the window that already succeeded can still be saved.
+    """
+    if not uids:
+        return []
+
+    mail = None
+    for attempt in range(1, _CONNECT_MAX_ATTEMPTS + 1):
+        try:
+            mail = _connect_to_inbox()
+            break
+        except _TRANSIENT_IMAP_ERRORS as exc:
+            _close_mail(mail)
+            mail = None
+            if attempt < _CONNECT_MAX_ATTEMPTS:
+                logger.warning(
+                    "Transient IMAP error on deferred fetch attempt %d/%d: %s — retrying in %ds",
+                    attempt,
+                    _CONNECT_MAX_ATTEMPTS,
+                    exc,
+                    _CONNECT_RETRY_DELAY_SECONDS,
+                )
+                time.sleep(_CONNECT_RETRY_DELAY_SECONDS)
+            else:
+                logger.error(
+                    "IMAP connection failed for deferred uids after %d attempts: %s",
+                    _CONNECT_MAX_ATTEMPTS,
+                    exc,
+                )
+                for uid in uids:
+                    _record_failed_uid(failed_uids, uid)
+                return []
+        except imaplib.IMAP4.error as exc:
+            logger.error("Permanent IMAP error: %s", exc)
+            _close_mail(mail)
+            raise
+
+    try:
+        encoded = [str(uid).encode() for uid in uids]
+        return _parse_uids(mail, encoded, failed_uids)
+    finally:
+        _close_mail(mail)
+
+
 def get_uid_received_date(uid: int, timeout: int | None = None) -> datetime | None:
     """Return the Date header timestamp for a specific UID.
 

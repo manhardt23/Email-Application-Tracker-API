@@ -16,6 +16,7 @@ from sqlalchemy.pool import StaticPool
 from app.db.database import Base
 from app.db.ensure_schema import (
     FINDER_PROFILE_MIGRATION,
+    IMAP_FETCH_FAILURES_MIGRATION,
     IMPORTANCE_SCORE_MIGRATION,
     JOB_EVENTS_MIGRATION,
     _statements,
@@ -115,6 +116,7 @@ def _apply_demo_migrations(engine: Engine) -> None:
             FINDER_PROFILE_MIGRATION,
             IMPORTANCE_SCORE_MIGRATION,
             JOB_EVENTS_MIGRATION,
+            IMAP_FETCH_FAILURES_MIGRATION,
         ):
             script = (migrations / name).read_text()
             for statement in _statements(script):
