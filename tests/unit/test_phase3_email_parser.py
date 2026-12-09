@@ -50,6 +50,33 @@ def _build_email_bytes(
     return msg.as_bytes()
 
 
+def _install_idle_failure_repo(monkeypatch, worker_module):
+    class _IdleImapFetchFailures:
+        def __init__(self, session):  # noqa: ANN001
+            return None
+
+        def deferred_uids(self, cursor_uid: int) -> list[int]:
+            return []
+
+        def note_timeout(self, uid: int, attempted_at):  # noqa: ANN001
+            return SimpleNamespace(
+                uid=int(uid),
+                attempt_count=1,
+                existed_before=False,
+                just_gave_up=False,
+                last_attempt_at=attempted_at,
+            )
+
+        def resolve(self, uid: int) -> None:
+            return None
+
+    monkeypatch.setattr(
+        worker_module,
+        "ImapFetchFailureRepository",
+        _IdleImapFetchFailures,
+    )
+
+
 def test_fetch_recent_emails_skips_when_message_id_missing(monkeypatch, caplog):
     import logging
     raw_with_id = _build_email_bytes(message_id="<id-1@example.test>")
@@ -289,6 +316,7 @@ def test_worker_logs_duplicate_message_id_skip(monkeypatch, caplog):
     monkeypatch.setattr(worker_module, "EmailProcessor", _FakeProcessor)
     monkeypatch.setattr(worker_module, "SessionLocal", lambda: _FakeSession())
     monkeypatch.setattr(worker_module, "WorkerRunRepository", _FakeWorkerRunRepository)
+    _install_idle_failure_repo(monkeypatch, worker_module)
     monkeypatch.setattr(worker_module, "EmailRepository", _FakeEmailRepository)
     monkeypatch.setattr(worker_module, "CompanyRepository", _FakeCompanyRepository)
     monkeypatch.setattr(worker_module, "ApplicationRepository", _FakeApplicationRepository)
@@ -498,6 +526,43 @@ def test_fetch_recent_emails_imap_connection_failure(monkeypatch):
         assert results == []
 
 
+def test_fetch_specific_uids_reads_the_requested_message(monkeypatch):
+    raw = _build_email_bytes(
+        message_id="<deferred@example.test>",
+        subject="Interview",
+        sender="jobs@example.test",
+        date="Mon, 01 Jan 2024 10:30:00 +0000",
+        body="Please join us.",
+    )
+    monkeypatch.setattr(client, "_connect_to_inbox", lambda: _FakeMail({b"40": raw}))
+
+    failed: list[int] = []
+    results = client.fetch_specific_uids([40], failed_uids=failed)
+
+    assert failed == []
+    assert results[0]["message_id"] == "<deferred@example.test>"
+    assert results[0]["uid"] == "40"
+
+
+def test_fetch_specific_uids_records_a_timeout(monkeypatch):
+    class _TimeoutMail:
+        def uid(self, command, *args):  # noqa: ANN001
+            assert command == "fetch"
+            raise TimeoutError("timed out")
+
+        def close(self) -> None:
+            return None
+
+        def logout(self) -> None:
+            return None
+
+    monkeypatch.setattr(client, "_connect_to_inbox", lambda: _TimeoutMail())
+    failed: list[int] = []
+
+    assert client.fetch_specific_uids([9], failed_uids=failed) == []
+    assert failed == [9]
+
+
 def test_fetch_recent_emails_empty_inbox(monkeypatch):
     fake_mail = _FakeMail({})
     monkeypatch.setattr(client, "_connect_to_inbox", lambda: fake_mail)
@@ -678,6 +743,7 @@ def test_worker_processes_new_email_successfully(monkeypatch):
     monkeypatch.setattr(worker_module, "EmailProcessor", _FakeProcessor)
     monkeypatch.setattr(worker_module, "SessionLocal", lambda: _FakeSession())
     monkeypatch.setattr(worker_module, "WorkerRunRepository", _FakeWorkerRunRepository)
+    _install_idle_failure_repo(monkeypatch, worker_module)
     monkeypatch.setattr(worker_module, "EmailRepository", _FakeEmailRepository)
     monkeypatch.setattr(worker_module, "AnalysisRepository", _FakeAnalysisRepository)
     monkeypatch.setattr(worker_module, "CompanyRepository", _FakeCompanyRepository)
@@ -793,6 +859,7 @@ def test_worker_handles_zero_application_emails(monkeypatch, caplog):
     monkeypatch.setattr(worker_module, "EmailProcessor", _FakeProcessor)
     monkeypatch.setattr(worker_module, "SessionLocal", lambda: _FakeSession())
     monkeypatch.setattr(worker_module, "WorkerRunRepository", _FakeWorkerRunRepository)
+    _install_idle_failure_repo(monkeypatch, worker_module)
 
     with caplog.at_level(logging.INFO):
         worker_module.run()

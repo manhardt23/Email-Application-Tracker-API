@@ -14,6 +14,7 @@ _MIGRATIONS = Path(__file__).resolve().parents[2] / "migrations"
 FINDER_PROFILE_MIGRATION = "005_drop_finder_profile.sql"
 IMPORTANCE_SCORE_MIGRATION = "006_job_importance_score.sql"
 JOB_EVENTS_MIGRATION = "007_job_events.sql"
+IMAP_FETCH_FAILURES_MIGRATION = "008_imap_fetch_failures.sql"
 
 _SQLITE_JOB_EVENTS = """
 CREATE TABLE job_events (
@@ -154,6 +155,27 @@ def apply_job_events(engine: Engine) -> None:
         for statement in statements:
             connection.execute(text(statement))
     logger.info("Applied %s", JOB_EVENTS_MIGRATION)
+
+
+def apply_imap_fetch_failures(engine: Engine) -> None:
+    """Run migrations/008_imap_fetch_failures.sql.
+
+    create_all does not ALTER an existing database. A database created
+    before this table existed does not gain ``imap_fetch_failures`` until
+    this migration runs. Each row is one inbox UID that timed out, with
+    the attempt count and the time of the last attempt.
+    """
+    inspector = inspect(engine)
+    if "imap_fetch_failures" in set(inspector.get_table_names()):
+        return
+    script = (_MIGRATIONS / IMAP_FETCH_FAILURES_MIGRATION).read_text()
+    statements = _statements(script)
+    if not statements:
+        return
+    with engine.begin() as connection:
+        for statement in statements:
+            connection.execute(text(statement))
+    logger.info("Applied %s", IMAP_FETCH_FAILURES_MIGRATION)
 
 
 def _sqlite_job_event_statements(engine: Engine) -> list[str]:

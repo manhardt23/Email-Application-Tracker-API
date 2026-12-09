@@ -225,6 +225,35 @@ class WorkerRun(Base):
         return f"<WorkerRun(id={self.id}, status='{self.status}')>"
 
 
+class ImapFetchFailure(Base):
+    """One inbox UID whose IMAP fetch timed out.
+
+    ``attempt_count`` is how many checks have timed out on this UID.
+    ``last_attempt_at`` is when the latest timeout was recorded. The cursor
+    stays in front of the UID until a later check times out on it again.
+    After that, the UID is at or below the cursor and the worker retries it
+    outside the per-run window until the message is saved or the count
+    reaches 5.
+    """
+
+    __tablename__ = "imap_fetch_failures"
+    __table_args__ = (
+        CheckConstraint(
+            "attempt_count >= 1",
+            name="ck_imap_fetch_failures_attempt_count",
+        ),
+    )
+
+    uid = Column(Integer, primary_key=True)
+    attempt_count = Column(Integer, nullable=False)
+    last_attempt_at = Column(DateTime(timezone=True), nullable=False)
+
+    def __repr__(self) -> str:
+        return (
+            f"<ImapFetchFailure(uid={self.uid}, attempts={self.attempt_count})>"
+        )
+
+
 class EmailAnalysis(Base):
     __tablename__ = "email_analyses"
 

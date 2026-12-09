@@ -12,6 +12,12 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.db.models import ImapFetchFailure
+from app.db.repositories.imap_fetch_failure_repo import ImapFetchFailureRepository
 from app.services.worker_runtime import clear_max_emails_override, set_max_emails_override
 from app.worker import (
     _MISSING_SENDER,
@@ -686,3 +692,407 @@ def test_run_keeps_cursor_before_a_failed_fetch(mock_gs):
     assert result == EXIT_OK
     assert infra["run_obj"].last_processed_uid == 8
     email_repo.create.assert_called_once()
+
+
+@patch("app.worker.get_settings")
+def test_first_failed_fetch_is_retried_when_later_mail_is_new(mock_gs):
+    """The first timeout still retries, even when the cursor already sits in front of it."""
+    infra = _patch_worker_infra()
+    mock_gs.return_value = infra["settings"]
+    infra["run_repo"].get_latest_processed_run.return_value = SimpleNamespace(
+        last_processed_uid=8,
+        finished_at=datetime.now(UTC),
+    )
+    fresh = SimpleNamespace(
+        uid="10",
+        message_id="<new@example.com>",
+        date=datetime(2026, 11, 30, tzinfo=UTC),
+        sender="hr@acme.com",
+        subject="Application received",
+        body="Thank you for applying.",
+        is_application=None,
+        company=None,
+        position=None,
+        stage=None,
+    )
+    infra["processor"].email_list = [fresh]
+    infra["processor"].failed_uids = [9]
+
+    email_repo = MagicMock()
+    email_repo.exists.return_value = False
+    email_repo.create.return_value = SimpleNamespace(id=7)
+
+    with patch("app.worker.models"), \
+         patch("app.worker.SessionLocal", return_value=infra["session"]), \
+         patch("app.worker.WorkerRunRepository", return_value=infra["run_repo"]), \
+         patch("app.worker.EmailRepository", return_value=email_repo), \
+         patch("app.worker.CompanyRepository"), \
+         patch("app.worker.ApplicationRepository"), \
+         patch("app.worker.AnalysisRepository"), \
+         patch("app.worker.build_classifier"), \
+         patch("app.worker.EmailProcessor", return_value=infra["processor"]):
+        result = run()
+
+    assert result == EXIT_OK
+    assert infra["run_obj"].last_processed_uid == 8
+    email_repo.create.assert_called_once()
+
+def _mail(uid: int, message_id: str):
+    return SimpleNamespace(
+        uid=str(uid),
+        message_id=message_id,
+        date=datetime(2026, 11, 30, tzinfo=UTC),
+        sender="hr@acme.com",
+        subject="Application received",
+        body="Thank you for applying.",
+        is_application=None,
+        company=None,
+        position=None,
+        stage=None,
+    )
+
+
+class _ScriptedProcessor:
+    """One scripted window, plus an optional deferred fetch, per run()."""
+
+    def __init__(self, steps):
+        self.steps = steps
+        self.index = 0
+        self.email_list = []
+        self.failed_uids = []
+        self.application_emails = []
+        self.deferred_calls = []
+        self._deferred = None
+
+    def __call__(self, classifier):  # noqa: ANN001
+        return self
+
+    def fetch_emails(self, limit, since_uid=1, from_date=None, to_date=None):  # noqa: ANN001
+        step = self.steps[self.index]
+        self.index += 1
+        self.email_list = list(step.get("emails", []))
+        self.failed_uids = list(step.get("failed", []))
+        self._deferred = step.get("deferred")
+        return self.email_list
+
+    def fetch_deferred_uids(self, uids):
+        self.deferred_calls.append(list(uids))
+        deferred = self._deferred or {}
+        extra = list(deferred.get("emails", []))
+        self.failed_uids.extend(deferred.get("failed", []))
+        self.email_list.extend(extra)
+        return extra
+
+    def analyze_emails(self):
+        return []
+
+    def get_high_confidence(self):
+        return []
+
+    def get_needs_review(self):
+        return []
+
+
+def _failure_db():
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    ImapFetchFailure.__table__.create(bind=engine)
+    return sessionmaker(autocommit=False, autoflush=False, bind=engine)
+
+
+def _open_tracked(infra, session_factory, processor, email_repo):
+    return (
+        patch("app.worker.models"),
+        patch("app.worker.SessionLocal", session_factory),
+        patch("app.worker.WorkerRunRepository", return_value=infra["run_repo"]),
+        patch("app.worker.ImapFetchFailureRepository", ImapFetchFailureRepository),
+        patch("app.worker.EmailRepository", return_value=email_repo),
+        patch("app.worker.CompanyRepository"),
+        patch("app.worker.ApplicationRepository"),
+        patch("app.worker.AnalysisRepository"),
+        patch("app.worker.build_classifier"),
+        patch("app.worker.EmailProcessor", return_value=processor),
+    )
+
+
+def _arm_cursor(infra, cursor: int):
+    infra["run_obj"].last_processed_uid = cursor
+    infra["run_obj"].finished_at = datetime.now(UTC)
+    infra["run_repo"].get_latest_processed_run.return_value = infra["run_obj"]
+
+
+@patch("app.worker.get_settings")
+def test_partial_outage_retries_the_message_outside_the_window(mock_gs):
+    """Two partial timeouts defer the UID. A later check saves it and reads mail after it."""
+    infra = _patch_worker_infra()
+    mock_gs.return_value = infra["settings"]
+    saved_ids: set[str] = set()
+
+    def exists(message_id, uid):  # noqa: ANN001
+        return message_id in saved_ids
+
+    def create(**kwargs):
+        saved_ids.add(kwargs["message_id"])
+        return SimpleNamespace(id=len(saved_ids))
+
+    email_repo = MagicMock()
+    email_repo.exists.side_effect = exists
+    email_repo.create.side_effect = create
+    processor = _ScriptedProcessor(
+        [
+            {"emails": [_mail(10, "<ten@example.com>")], "failed": [9]},
+            {
+                "emails": [
+                    _mail(10, "<ten@example.com>"),
+                    _mail(11, "<eleven@example.com>"),
+                ],
+                "failed": [9],
+            },
+            {
+                "emails": [_mail(12, "<twelve@example.com>")],
+                "failed": [],
+                "deferred": {"emails": [_mail(9, "<nine@example.com>")], "failed": []},
+            },
+        ]
+    )
+    session_factory = _failure_db()
+    _arm_cursor(infra, 8)
+    opened = _open_tracked(infra, session_factory, processor, email_repo)
+
+    with opened[0], opened[1], opened[2], opened[3], opened[4], opened[5], opened[6], \
+         opened[7], opened[8], opened[9]:
+        assert run() == EXIT_OK
+        assert infra["run_obj"].last_processed_uid == 8
+        assert processor.deferred_calls == []
+        check = session_factory()
+        row = check.get(ImapFetchFailure, 9)
+        assert row is not None
+        assert row.attempt_count == 1
+        check.close()
+
+        assert run() == EXIT_OK
+        assert infra["run_obj"].last_processed_uid == 11
+        assert "<eleven@example.com>" in saved_ids
+        assert "<nine@example.com>" not in saved_ids
+        assert processor.deferred_calls == []
+        check = session_factory()
+        row = check.get(ImapFetchFailure, 9)
+        assert row.attempt_count == 2
+        assert row.last_attempt_at is not None
+        check.close()
+
+        assert run() == EXIT_OK
+
+    assert infra["run_obj"].last_processed_uid == 12
+    assert "<nine@example.com>" in saved_ids
+    assert processor.deferred_calls == [[9]]
+    check = session_factory()
+    assert check.get(ImapFetchFailure, 9) is None
+    check.close()
+
+
+@patch("app.worker.get_settings")
+def test_repeated_timeout_is_deferred_then_given_up_at_five(mock_gs, caplog):
+    import logging
+
+    infra = _patch_worker_infra()
+    mock_gs.return_value = infra["settings"]
+    email_repo = MagicMock()
+    email_repo.exists.return_value = True
+    email_repo.create.return_value = SimpleNamespace(id=1)
+    processor = _ScriptedProcessor(
+        [
+            {"emails": [_mail(10, "<ten@example.com>")], "failed": [9]},
+            {"emails": [_mail(11, "<eleven@example.com>")], "failed": [9]},
+            {"emails": [], "failed": [], "deferred": {"failed": [9]}},
+            {"emails": [], "failed": [], "deferred": {"failed": [9]}},
+            {"emails": [], "failed": [], "deferred": {"failed": [9]}},
+            {"emails": [], "failed": []},
+        ]
+    )
+    session_factory = _failure_db()
+    _arm_cursor(infra, 8)
+    opened = _open_tracked(infra, session_factory, processor, email_repo)
+
+    with opened[0], opened[1], opened[2], opened[3], opened[4], opened[5], opened[6], \
+         opened[7], opened[8], opened[9], caplog.at_level(logging.WARNING):
+        assert run() == EXIT_OK
+        assert infra["run_obj"].last_processed_uid == 8
+        assert run() == EXIT_OK
+        assert infra["run_obj"].last_processed_uid == 11
+        assert processor.deferred_calls == []
+        for _ in range(3):
+            assert run() == EXIT_OK
+            assert infra["run_obj"].last_processed_uid == 11
+        assert processor.deferred_calls == [[9], [9], [9]]
+        check = session_factory()
+        row = check.get(ImapFetchFailure, 9)
+        assert row.attempt_count == 5
+        assert row.last_attempt_at is not None
+        check.close()
+        assert "giving up on IMAP uid=9 after 5 failed attempts" in caplog.text
+
+        assert run() == EXIT_OK
+
+    assert processor.deferred_calls == [[9], [9], [9]]
+    assert infra["run_obj"].last_processed_uid == 11
+
+
+@patch("app.worker.get_settings")
+def test_duplicate_only_window_does_not_skip_on_the_first_timeout(mock_gs):
+    infra = _patch_worker_infra()
+    mock_gs.return_value = infra["settings"]
+    email_repo = MagicMock()
+    email_repo.exists.return_value = True
+    processor = _ScriptedProcessor(
+        [
+            {"emails": [_mail(10, "<ten@example.com>")], "failed": [9]},
+            {"emails": [_mail(10, "<ten@example.com>")], "failed": [9]},
+        ]
+    )
+    session_factory = _failure_db()
+    _arm_cursor(infra, 8)
+    opened = _open_tracked(infra, session_factory, processor, email_repo)
+
+    with opened[0], opened[1], opened[2], opened[3], opened[4], opened[5], opened[6], \
+         opened[7], opened[8], opened[9]:
+        assert run() == EXIT_OK
+        assert infra["run_obj"].last_processed_uid == 8
+        check = session_factory()
+        row = check.get(ImapFetchFailure, 9)
+        assert row.attempt_count == 1
+        assert ImapFetchFailureRepository(check).deferred_uids(8) == []
+        check.close()
+
+        assert run() == EXIT_OK
+
+    assert infra["run_obj"].last_processed_uid == 10
+    check = session_factory()
+    row = check.get(ImapFetchFailure, 9)
+    assert row.attempt_count == 2
+    assert ImapFetchFailureRepository(check).deferred_uids(10) == [9]
+    check.close()
+
+
+@patch("app.worker.get_settings")
+def test_backfill_does_not_record_timeouts_or_move_the_cursor(mock_gs):
+    infra = _patch_worker_infra()
+    mock_gs.return_value = infra["settings"]
+    infra["processor"].email_list = [_mail(10, "<ten@example.com>")]
+    infra["processor"].failed_uids = [9]
+    email_repo = MagicMock()
+    email_repo.exists.return_value = True
+    session_factory = _failure_db()
+    infra["run_obj"].last_processed_uid = 55
+    infra["run_repo"].get_latest_processed_run.return_value = SimpleNamespace(
+        last_processed_uid=30,
+        finished_at=datetime.now(UTC),
+    )
+    opened = _open_tracked(infra, session_factory, infra["processor"], email_repo)
+
+    with opened[0], opened[1], opened[2], opened[3], opened[4], opened[5], opened[6], \
+         opened[7], opened[8], opened[9]:
+        result = run(
+            backfill_from=datetime(2026, 11, 1, tzinfo=UTC),
+            backfill_to=datetime(2026, 11, 30, tzinfo=UTC),
+        )
+
+    assert result == EXIT_OK
+    assert infra["run_obj"].last_processed_uid == 55
+    check = session_factory()
+    assert check.query(ImapFetchFailure).count() == 0
+    check.close()
+
+
+@patch("app.worker.get_settings")
+def test_total_fetch_failure_holds_the_cursor(mock_gs):
+    infra = _patch_worker_infra()
+    mock_gs.return_value = infra["settings"]
+    email_repo = MagicMock()
+    processor = _ScriptedProcessor(
+        [
+            {"emails": [], "failed": [9, 10]},
+            {"emails": [], "failed": [9, 10]},
+        ]
+    )
+    session_factory = _failure_db()
+    _arm_cursor(infra, 8)
+    opened = _open_tracked(infra, session_factory, processor, email_repo)
+
+    with opened[0], opened[1], opened[2], opened[3], opened[4], opened[5], opened[6], \
+         opened[7], opened[8], opened[9]:
+        assert run() == EXIT_OK
+        assert infra["run_obj"].last_processed_uid == 8
+        assert run() == EXIT_OK
+
+    assert infra["run_obj"].last_processed_uid == 8
+    assert processor.deferred_calls == []
+    check = session_factory()
+    attempts = {row.uid: row.attempt_count for row in check.query(ImapFetchFailure).all()}
+    assert attempts == {9: 2, 10: 2}
+    assert ImapFetchFailureRepository(check).deferred_uids(8) == []
+    check.close()
+
+
+@patch("app.worker.get_settings")
+def test_empty_window_holds_the_cursor(mock_gs):
+    infra = _patch_worker_infra()
+    mock_gs.return_value = infra["settings"]
+    email_repo = MagicMock()
+    processor = _ScriptedProcessor([{"emails": [], "failed": []}])
+    session_factory = _failure_db()
+    _arm_cursor(infra, 15)
+    opened = _open_tracked(infra, session_factory, processor, email_repo)
+
+    with opened[0], opened[1], opened[2], opened[3], opened[4], opened[5], opened[6], \
+         opened[7], opened[8], opened[9]:
+        assert run() == EXIT_OK
+
+    assert infra["run_obj"].last_processed_uid == 15
+    check = session_factory()
+    assert check.query(ImapFetchFailure).count() == 0
+    check.close()
+
+
+@patch("app.worker.get_settings")
+def test_connect_failure_does_not_move_the_cursor(mock_gs):
+    infra = _patch_worker_infra()
+    mock_gs.return_value = infra["settings"]
+    infra["processor"].fetch_emails.side_effect = RuntimeError("IMAP connection failed")
+    email_repo = MagicMock()
+    session_factory = _failure_db()
+    _arm_cursor(infra, 40)
+    opened = _open_tracked(infra, session_factory, infra["processor"], email_repo)
+
+    with opened[0], opened[1], opened[2], opened[3], opened[4], opened[5], opened[6], \
+         opened[7], opened[8], opened[9]:
+        assert run() == EXIT_PIPELINE
+
+    assert infra["run_obj"].last_processed_uid == 40
+    check = session_factory()
+    assert check.query(ImapFetchFailure).count() == 0
+    check.close()
+
+
+@patch("app.worker.get_settings")
+def test_cursor_does_not_move_backward(mock_gs):
+    infra = _patch_worker_infra()
+    mock_gs.return_value = infra["settings"]
+    email_repo = MagicMock()
+    email_repo.exists.return_value = False
+    email_repo.create.return_value = SimpleNamespace(id=1)
+    processor = _ScriptedProcessor(
+        [{"emails": [_mail(60, "<sixty@example.com>")], "failed": [9]}]
+    )
+    session_factory = _failure_db()
+    _arm_cursor(infra, 50)
+    opened = _open_tracked(infra, session_factory, processor, email_repo)
+
+    with opened[0], opened[1], opened[2], opened[3], opened[4], opened[5], opened[6], \
+         opened[7], opened[8], opened[9]:
+        assert run() == EXIT_OK
+
+    assert infra["run_obj"].last_processed_uid == 50

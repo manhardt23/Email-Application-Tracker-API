@@ -3,7 +3,11 @@ from datetime import datetime
 from time import perf_counter
 
 from app.email_client.application_signals import reconcile_classification
-from app.email_client.client import fetch_emails_by_date_range, fetch_recent_emails
+from app.email_client.client import (
+    fetch_emails_by_date_range,
+    fetch_recent_emails,
+    fetch_specific_uids,
+)
 from app.email_client.quick_filter import quick_filter
 from app.llm.base import EmailClassification, LLMClassifier
 from app.llm.errors import LLMResponseError
@@ -138,6 +142,26 @@ class EmailProcessor:
         ]
         logger.info("Fetched %d emails from IMAP", len(self.email_list))
         return self.email_list
+
+    def fetch_deferred_uids(self, uids: list[int]) -> list[EmailData]:
+        """Fetch UIDs the cursor has already passed. Does not reset the window."""
+        if not uids:
+            return []
+        raw_emails = fetch_specific_uids(uids, failed_uids=self.failed_uids)
+        deferred = [
+            EmailData(
+                message_id=raw.get("message_id"),
+                uid=raw["uid"],
+                sender=raw["sender"],
+                subject=raw["subject"],
+                body=raw["body"],
+                date=raw["date"],
+            )
+            for raw in raw_emails
+        ]
+        self.email_list.extend(deferred)
+        logger.info("Fetched %d deferred emails from IMAP", len(deferred))
+        return deferred
 
     def analyze_emails(self) -> list[EmailData]:
         for email_data in self.email_list:

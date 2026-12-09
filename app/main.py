@@ -14,6 +14,7 @@ from app.db.database import engine
 from app.db.demo_schema import ensure_demo_schema
 from app.db.ensure_schema import (
     apply_drop_finder_profile,
+    apply_imap_fetch_failures,
     apply_job_events,
     apply_job_importance_score,
 )
@@ -48,11 +49,13 @@ def create_app() -> FastAPI:
         # Phase 2 will replace this with `alembic upgrade head`.
         # create_all does not alter an existing table, so an old database is
         # still missing dismissed until 005 runs, importance_score until 006
-        # runs, and job_events (with ON DELETE CASCADE) until 007 runs.
+        # runs, job_events (with ON DELETE CASCADE) until 007 runs, and
+        # imap_fetch_failures until 008 runs.
         models.Base.metadata.create_all(bind=engine)
         apply_drop_finder_profile(engine)
         apply_job_importance_score(engine)
         apply_job_events(engine)
+        apply_imap_fetch_failures(engine)
         demo_ready = False
         try:
             ensure_demo_schema(engine)
