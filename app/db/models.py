@@ -269,6 +269,9 @@ class EmailAnalysis(Base):
     needs_review = Column(
         Boolean, server_default=false(), default=False, nullable=False, index=True
     )
+    # JSON {"application_ids": [], "suggestion_ids": []} when the match is
+    # ambiguous. Null when the email is not waiting on a choice.
+    review_candidates = Column(Text, nullable=True)
     model_used = Column(String(100))
     created_at = Column(
         DateTime(timezone=True),

@@ -15,6 +15,7 @@ FINDER_PROFILE_MIGRATION = "005_drop_finder_profile.sql"
 IMPORTANCE_SCORE_MIGRATION = "006_job_importance_score.sql"
 JOB_EVENTS_MIGRATION = "007_job_events.sql"
 IMAP_FETCH_FAILURES_MIGRATION = "008_imap_fetch_failures.sql"
+REVIEW_CANDIDATES_MIGRATION = "009_review_candidates.sql"
 
 _SQLITE_JOB_EVENTS = """
 CREATE TABLE job_events (
@@ -176,6 +177,40 @@ def apply_imap_fetch_failures(engine: Engine) -> None:
         for statement in statements:
             connection.execute(text(statement))
     logger.info("Applied %s", IMAP_FETCH_FAILURES_MIGRATION)
+
+
+def apply_review_candidates(engine: Engine) -> None:
+    """Run migrations/009_review_candidates.sql.
+
+    create_all does not add columns to a table that already exists. An
+    ambiguous email stores the application and suggestion ids a person can
+    choose. Null when the email is not waiting on a choice.
+
+    Postgres runs the migration file. SQLite tests use the same change without
+    ``ADD COLUMN IF NOT EXISTS``, which SQLite rejects. A database that does
+    not have ``email_analyses`` yet is left alone.
+    """
+    script = (_MIGRATIONS / REVIEW_CANDIDATES_MIGRATION).read_text()
+    if engine.dialect.name == "postgresql":
+        statements = _statements(script)
+    else:
+        statements = _sqlite_review_candidate_statements(engine)
+    if not statements:
+        return
+    with engine.begin() as connection:
+        for statement in statements:
+            connection.execute(text(statement))
+    logger.info("Applied %s", REVIEW_CANDIDATES_MIGRATION)
+
+
+def _sqlite_review_candidate_statements(engine: Engine) -> list[str]:
+    inspector = inspect(engine)
+    if "email_analyses" not in set(inspector.get_table_names()):
+        return []
+    columns = {column["name"] for column in inspector.get_columns("email_analyses")}
+    if "review_candidates" in columns:
+        return []
+    return ["ALTER TABLE email_analyses ADD COLUMN review_candidates TEXT"]
 
 
 def _sqlite_job_event_statements(engine: Engine) -> list[str]:

@@ -17,6 +17,7 @@ from app.db.ensure_schema import (
     apply_imap_fetch_failures,
     apply_job_events,
     apply_job_importance_score,
+    apply_review_candidates,
 )
 from app.demo.entry import render_demo_entry
 from app.demo.seed import demo_reset_loop
@@ -50,12 +51,14 @@ def create_app() -> FastAPI:
         # create_all does not alter an existing table, so an old database is
         # still missing dismissed until 005 runs, importance_score until 006
         # runs, job_events (with ON DELETE CASCADE) until 007 runs, and
-        # imap_fetch_failures until 008 runs.
+        # imap_fetch_failures until 008 runs, and
+        # email_analyses.review_candidates until 009 runs.
         models.Base.metadata.create_all(bind=engine)
         apply_drop_finder_profile(engine)
         apply_job_importance_score(engine)
         apply_job_events(engine)
         apply_imap_fetch_failures(engine)
+        apply_review_candidates(engine)
         demo_ready = False
         try:
             ensure_demo_schema(engine)

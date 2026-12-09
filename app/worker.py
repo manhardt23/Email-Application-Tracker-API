@@ -45,9 +45,11 @@ from app.llm.factory import build_classifier
 from app.services.application_matcher import (
     UNKNOWN_COMPANY,
     UNKNOWN_POSITION,
-    match_or_create_application,
+    apply_link_review,
+    link_application_email,
 )
 from app.services.email_service import EmailProcessor
+from app.services.name_normalization import normalize_company, normalize_title
 from app.services.worker_runtime import get_effective_max_emails
 
 # ---------------------------------------------------------------------------
@@ -77,6 +79,72 @@ def _fit_column(value: str | None, limit: int, *, default: str | None = None) ->
     if not text:
         return default
     return text[:limit]
+
+
+def _same_saved_role(company_name: str, position_name: str, application) -> bool:
+    """True when this email names the same employer and strict title."""
+    company = getattr(application, "company", None)
+    stored_company = getattr(company, "name", None) if company is not None else None
+    if normalize_company(company_name) != normalize_company(stored_company):
+        return False
+    email_title = normalize_title(position_name)
+    saved_title = normalize_title(getattr(application, "position", None))
+    if not email_title or not saved_title:
+        return False
+    return email_title == saved_title
+
+
+def _parked_for(application, parked: list[dict]) -> list[dict]:
+    return [
+        item
+        for item in parked
+        if _same_saved_role(item["company_name"], item["position_name"], application)
+    ]
+
+
+def _attach_parked(
+    application,
+    parked: list[dict],
+    app_repo,
+    analysis_repo,
+    *,
+    rewind: bool,
+) -> None:
+    """Link earlier mail from this run that names the application just saved."""
+    matched = _parked_for(application, parked)
+    if rewind and matched:
+        earliest = min(item["received"] for item in matched)
+        application.last_updated = as_naive_utc(earliest) - timedelta(seconds=1)
+        application.stage = "applied"
+    for item in matched:
+        analysis_repo.link_to_application(item["analysis"], application.id)
+        item["analysis"].needs_review = False
+        item["analysis"].review_candidates = None
+        app_repo.update_stage(application, item["stage"], item["received"])
+        parked.remove(item)
+
+
+def _anchor_new_application(
+    application,
+    parked: list[dict],
+    received: datetime,
+    stage: str | None,
+    app_repo,
+    analysis_repo,
+) -> None:
+    """Give earlier mail in this run a chance to record its stage first.
+
+    A new row is stamped last_updated=now by the database. That is newer than
+    every saved email, so update_stage would treat the rest of this run —
+    including an earlier interview — as older and leave the creating email's
+    stage in place. Replay the earlier mail, then the caller records this one.
+    """
+    if not _parked_for(application, parked):
+        application.last_updated = as_naive_utc(received)
+        if stage:
+            application.stage = stage
+        return
+    _attach_parked(application, parked, app_repo, analysis_repo, rewind=True)
 
 
 def _as_utc(value: datetime) -> datetime:
@@ -382,6 +450,10 @@ def run(
 
         saved = 0
         model_name = getattr(classifier, "model_name", "unknown")
+        # Mail in this run that could not link yet. A later confirmation can
+        # create the row; these are attached before that confirmation's stage
+        # is recorded so an earlier interview is not dropped.
+        parked: list[dict] = []
 
         for email_data in processor.email_list:
             uid_value = _parse_uid(getattr(email_data, "uid", None))
@@ -451,43 +523,58 @@ def run(
                 if email_data.is_application:
                     company_name = (email_data.company or "").strip() or UNKNOWN_COMPANY
                     position_name = (email_data.position or "").strip() or UNKNOWN_POSITION
-                    used_fallback = (
-                        company_name == UNKNOWN_COMPANY or position_name == UNKNOWN_POSITION
-                    )
-
-                    if used_fallback:
-                        logger.warning(
-                            (
-                                "run_id=%s forcing application insert with fallback values "
-                                "(company=%r position=%r uid=%s)"
-                            ),
-                            run_id,
-                            company_name,
-                            position_name,
-                            email_data.uid,
-                        )
-                        analysis.needs_review = True
-
-                    application, created = match_or_create_application(
+                    result = link_application_email(
                         company_repo,
                         app_repo,
                         company_name,
                         position_name,
+                        stage=email_data.stage,
+                        received=received,
                     )
-                    analysis_repo.link_to_application(analysis, application.id)
-                    # A new row is stamped last_updated=now. That is newer than
-                    # every saved email, so update_stage would treat the rest of
-                    # this run — including a later interview or offer — as older
-                    # and leave the creating email's stage in place. Anchor the
-                    # clock to this email before recording its stage.
-                    if created:
-                        application.last_updated = as_naive_utc(received)
-                        if email_data.stage:
-                            application.stage = email_data.stage
-                    # A missing Date header used to skip the stage write, so a
-                    # rejection stayed "applied". Use the same timestamp stored
-                    # on the email row.
-                    app_repo.update_stage(application, email_data.stage, received)
+                    apply_link_review(analysis, result)
+                    if result.application is None:
+                        parked.append(
+                            {
+                                "analysis": analysis,
+                                "company_name": company_name,
+                                "position_name": position_name,
+                                "stage": email_data.stage,
+                                "received": received,
+                            }
+                        )
+                        logger.info(
+                            "run_id=%s uid=%s needs review candidates=%s",
+                            run_id,
+                            email_data.uid,
+                            len(result.application_ids),
+                        )
+                    else:
+                        application = result.application
+                        if result.created:
+                            _anchor_new_application(
+                                application,
+                                parked,
+                                received,
+                                email_data.stage,
+                                app_repo,
+                                analysis_repo,
+                            )
+                        else:
+                            _attach_parked(
+                                application,
+                                parked,
+                                app_repo,
+                                analysis_repo,
+                                rewind=False,
+                            )
+                        analysis_repo.link_to_application(analysis, application.id)
+                        # A missing Date header used to skip the stage write, so a
+                        # rejection stayed "applied". Use the same timestamp stored
+                        # on the email row.
+                        app_repo.update_stage(application, email_data.stage, received)
+                else:
+                    # The queue is only an ambiguous application match.
+                    analysis.needs_review = False
 
             if uid_value is not None:
                 failure_repo.resolve(uid_value)

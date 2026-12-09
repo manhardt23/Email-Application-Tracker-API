@@ -234,14 +234,16 @@ def test_promote_email_creates_analysis_when_missing(client, db):
 
     assert resp.status_code == 200
     payload = resp.json()
-    assert payload["created"] is True
-    assert payload["company_name"] == "Unknown Company"
-    assert payload["position"] == "Unknown Position"
+    assert payload["created"] is False
+    assert payload["application_id"] is None
+    assert payload["needs_review"] is True
+    assert db.query(Application).count() == 0
 
     analysis = db.query(EmailAnalysis).filter(EmailAnalysis.email_id == email.id).first()
     assert analysis is not None
-    assert analysis.application_id is not None
+    assert analysis.application_id is None
     assert analysis.is_application is True
+    assert analysis.needs_review is True
 
 
 def test_promote_email_is_idempotent_for_existing_target(client, db):

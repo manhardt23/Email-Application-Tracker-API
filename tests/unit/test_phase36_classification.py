@@ -426,6 +426,8 @@ class TestReconcileFalseNegatives:
         assert "offer letter" in rendered
         assert "jobs you might like" in rendered
         assert "special offer" in rendered
+        assert "Greenhouse" in rendered
+        assert "employer" in rendered
 
 
 def test_promote_rejection_is_not_stored_as_applied(client, db):

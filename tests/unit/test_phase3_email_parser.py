@@ -753,7 +753,9 @@ def test_worker_processes_new_email_successfully(monkeypatch):
 
     assert len(created_message_ids) == 1
     assert created_message_ids[0] == "<new@example.test>"
-    assert created_application_positions == ["Unknown Position"]
+    # No employer and no confirmation stage: the email is saved and not turned
+    # into an Unknown Company / Unknown Position application.
+    assert created_application_positions == []
 
 
 def test_worker_handles_zero_application_emails(monkeypatch, caplog):

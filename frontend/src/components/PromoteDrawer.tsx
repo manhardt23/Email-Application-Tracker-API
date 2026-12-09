@@ -61,6 +61,13 @@ export function PromoteDrawer({
       {
         onSuccess: (res) => {
           onClose();
+          if (res.application_id == null) {
+            toast({
+              tone: "success",
+              message: "Sent to review. No application was created.",
+            });
+            return;
+          }
           toast({
             tone: "success",
             message: res.created ? "Application created." : "Email linked to application.",

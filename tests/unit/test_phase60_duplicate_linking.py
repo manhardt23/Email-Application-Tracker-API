@@ -1,0 +1,610 @@
+"""Phase 60 — stop email linking from creating duplicate applications.
+
+Confirmations can create. Rejections, interviews, and assessments cannot.
+An unknown employer cannot. A title-less confirmation follows the 60-day
+rule. The review queue is only the ambiguous leftovers.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+
+from sqlalchemy import create_engine, inspect, text
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.db.ensure_schema import apply_review_candidates
+from app.db.models import Application, Base, Company, Email, EmailAnalysis, JobSuggestion
+from app.db.repositories.application_repo import ApplicationRepository
+from app.db.repositories.company_repo import CompanyRepository
+from app.services.application_matcher import (
+    PENDING_POSITION,
+    link_application_email,
+)
+from app.services.email_service import EmailData
+from app.services.name_normalization import company_is_missing, normalize_company, normalize_title
+from scripts.report_duplicate_applications import duplicate_report
+
+
+def test_company_and_title_keys_collapse_the_duplicate_patterns():
+    assert normalize_company("Acme, Inc.") == normalize_company("Acme LLC")
+    assert normalize_company("Acme Corporation") == "acme"
+    assert normalize_company("Acme Co") == "acme"
+    assert normalize_company("Acme Labs") == "acme labs"
+    assert normalize_company("Costco") == "costco"
+    assert normalize_company("Meta Platforms, Inc.") == normalize_company("Facebook")
+    assert normalize_company("J.P. Morgan Chase") == "jpmorgan"
+    assert company_is_missing("Greenhouse")
+    assert company_is_missing("Acme via Workday") is False
+    assert normalize_company("Acme via Workday") == "acme"
+    assert normalize_title("Sr. Software Engineer") == normalize_title("Senior Software Engineer")
+    assert normalize_title("SWE") == normalize_title("Software Engineer")
+    assert normalize_title("Software Engineer", loose=True) == normalize_title(
+        "Sr. Software Engineer", loose=True
+    )
+    assert normalize_title("Backend Engineer", loose=True) != normalize_title(
+        "Software Engineer", loose=True
+    )
+
+
+def test_review_candidates_migration_is_idempotent_and_skips_a_missing_table():
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    apply_review_candidates(engine)
+    with engine.begin() as connection:
+        connection.execute(text("CREATE TABLE email_analyses (id INTEGER PRIMARY KEY)"))
+    apply_review_candidates(engine)
+    apply_review_candidates(engine)
+    columns = {column["name"] for column in inspect(engine).get_columns("email_analyses")}
+    assert "review_candidates" in columns
+
+
+def _company(db, name):
+    company = Company(name=name)
+    db.add(company)
+    db.flush()
+    return company
+
+
+def _application(db, company, position, **kwargs):
+    application = Application(company_id=company.id, position=position, stage="applied")
+    for key, value in kwargs.items():
+        setattr(application, key, value)
+    db.add(application)
+    db.flush()
+    for key, value in kwargs.items():
+        setattr(application, key, value)
+    return application
+
+
+def _email(
+    db,
+    *,
+    company,
+    position,
+    stage="applied",
+    message_id,
+    uid,
+    received=None,
+    body="Thanks",
+):
+    email = Email(
+        message_id=message_id,
+        uid=uid,
+        sender="hr@example.com",
+        subject="Update",
+        received_date=received or datetime(2026, 6, 1, tzinfo=UTC),
+        body=body,
+    )
+    db.add(email)
+    db.flush()
+    db.add(
+        EmailAnalysis(
+            email_id=email.id,
+            is_application=True,
+            detected_company=company,
+            detected_position=position,
+            detected_stage=stage,
+            confidence="high",
+            needs_review=False,
+            model_used="test",
+        )
+    )
+    db.commit()
+    return email
+
+
+def _promote(client, email, **extra):
+    return client.post(f"/api/v1/emails/{email.id}/promote", json=extra)
+
+
+def test_suffix_and_abbreviation_variants_stay_one_application(client, db):
+    first = _email(
+        db,
+        company="Acme, Inc.",
+        position="Software Engineer",
+        message_id="p60-a",
+        uid="6001",
+        body="Thank you for applying. We received your application.",
+    )
+    created = _promote(client, first)
+    assert created.json()["created"] is True
+
+    for index, (company, position) in enumerate(
+        (
+            ("Acme LLC", "SWE"),
+            ("Acme Corporation", "Sr. Software Engineer"),
+            ("ACME INC", "Senior Software Engineer"),
+        ),
+        start=2,
+    ):
+        email = _email(
+            db,
+            company=company,
+            position=position,
+            stage="interview",
+            message_id=f"p60-{index}",
+            uid=f"600{index}",
+            received=datetime(2026, 6, index, tzinfo=UTC),
+            body="We would like to schedule an interview.",
+        )
+        linked = _promote(client, email)
+        assert linked.json()["created"] is False
+        assert linked.json()["application_id"] == created.json()["application_id"]
+        assert linked.json()["needs_review"] is False
+
+    db.expire_all()
+    assert db.query(Application).count() == 1
+    assert db.query(Company).count() == 1
+    stored = db.query(Application).one()
+    assert stored.company.name == "Acme, Inc."
+    assert stored.position == "Software Engineer"
+    assert stored.stage == "interview"
+
+
+def test_rejection_interview_assessment_and_ats_do_not_create(client, db):
+    before = db.query(Application).count()
+    cases = (
+        ("rejected", "Acme", "Engineer", "We will not be moving forward."),
+        ("interview", "Beta", "Designer", "We would like to schedule an interview."),
+        ("assessment", "Gamma", "Analyst", "Please complete this coding assessment."),
+        ("offer", "Delta", "Manager", "We are pleased to extend an offer."),
+        ("applied", "Greenhouse", "Engineer", "Thank you for applying."),
+        ("applied", "Unknown Company", "Engineer", "Thank you for applying."),
+    )
+    for index, (stage, company, position, body) in enumerate(cases):
+        email = _email(
+            db,
+            company=company,
+            position=position,
+            stage=stage,
+            message_id=f"p60-nocreate-{index}",
+            uid=f"610{index}",
+            body=body,
+        )
+        resp = _promote(client, email)
+        assert resp.status_code == 200
+        assert resp.json()["created"] is False
+        assert resp.json()["application_id"] is None
+        assert resp.json()["needs_review"] is True
+    assert db.query(Application).count() == before
+
+
+def test_titleless_confirmation_links_one_open_app_and_reviews_several(client, db):
+    company = _company(db, "Acme")
+    only = _application(db, company, "Engineer")
+    db.commit()
+    one = _email(
+        db,
+        company="Acme Inc",
+        position="   ",
+        message_id="p60-one",
+        uid="6201",
+        body="Thank you for applying. We received your application.",
+    )
+    linked = _promote(client, one)
+    assert linked.json()["created"] is False
+    assert linked.json()["application_id"] == only.id
+    assert linked.json()["needs_review"] is False
+
+    other = _application(db, company, "Designer")
+    db.commit()
+    several = _email(
+        db,
+        company="Acme",
+        position="",
+        message_id="p60-several",
+        uid="6202",
+        body="Thank you for applying. We received your application.",
+    )
+    waiting = _promote(client, several)
+    assert waiting.json()["created"] is False
+    assert waiting.json()["application_id"] is None
+    assert set(waiting.json()["review_candidates"]["application_ids"]) == {only.id, other.id}
+    db.expire_all()
+    assert db.query(Application).count() == 2
+
+
+def test_titleless_confirmation_with_no_open_app_is_pending(client, db):
+    company = _company(db, "Acme")
+    old = _application(
+        db,
+        company,
+        "Engineer",
+        applied_date=datetime(2020, 1, 1),
+        last_updated=datetime(2020, 1, 1),
+    )
+    db.commit()
+    email = _email(
+        db,
+        company="Acme",
+        position=None,
+        message_id="p60-pending",
+        uid="6203",
+        received=datetime(2026, 8, 1, tzinfo=UTC),
+        body="Thank you for applying. We received your application.",
+    )
+    created = _promote(client, email)
+    assert created.json()["created"] is True
+    assert created.json()["needs_review"] is False
+    assert created.json()["position"] == PENDING_POSITION
+    assert created.json()["application_id"] != old.id
+    db.expire_all()
+    assert db.get(Application, old.id).position == "Engineer"
+
+
+def test_one_suggestion_fills_a_pending_title_and_several_stay_blank(client, db):
+    db.add(
+        JobSuggestion(
+            title="Backend Engineer",
+            company_name="Acme LLC",
+            pay="$10",
+            requirements_summary="Python",
+            apply_url="https://acme.example/backend",
+        )
+    )
+    db.commit()
+    email = _email(
+        db,
+        company="Acme",
+        position="",
+        message_id="p60-suggest",
+        uid="6301",
+        body="Thank you for applying. We received your application.",
+    )
+    filled = _promote(client, email)
+    assert filled.json()["created"] is True
+    assert filled.json()["position"] == "Backend Engineer"
+    assert filled.json()["needs_review"] is False
+    db.expire_all()
+    stored = db.query(Application).one()
+    assert stored.position == "Backend Engineer"
+    assert "https://acme.example/backend" in (stored.notes or "")
+
+    db.add(
+        JobSuggestion(
+            title="Data Scientist",
+            company_name="Beta",
+            requirements_summary="SQL",
+            apply_url="https://beta.example/data",
+        )
+    )
+    db.add(
+        JobSuggestion(
+            title="Product Manager",
+            company_name="Beta Inc",
+            requirements_summary="Roadmaps",
+            apply_url="https://beta.example/pm",
+        )
+    )
+    db.commit()
+    ambiguous = _email(
+        db,
+        company="Beta",
+        position="",
+        message_id="p60-suggest-many",
+        uid="6302",
+        body="Thank you for applying. We received your application.",
+    )
+    waiting = _promote(client, ambiguous)
+    assert waiting.json()["created"] is True
+    assert waiting.json()["position"] == PENDING_POSITION
+    assert waiting.json()["needs_review"] is True
+    assert len(waiting.json()["review_candidates"]["suggestion_ids"]) == 2
+    db.expire_all()
+    pending = db.query(Application).filter(Application.position == PENDING_POSITION).one()
+    assert pending.position == PENDING_POSITION
+
+
+def test_later_email_fills_the_one_pending_title(client, db):
+    first = _email(
+        db,
+        company="Acme",
+        position="",
+        message_id="p60-blank",
+        uid="6401",
+        body="Thank you for applying. We received your application.",
+    )
+    created = _promote(client, first)
+    assert created.json()["position"] == PENDING_POSITION
+    later = _email(
+        db,
+        company="Acme, Inc.",
+        position="Data Scientist",
+        message_id="p60-later",
+        uid="6402",
+        received=datetime(2026, 7, 1, tzinfo=UTC),
+        body="Thank you for applying. We received your application.",
+    )
+    filled = _promote(client, later)
+    assert filled.json()["created"] is False
+    assert filled.json()["application_id"] == created.json()["application_id"]
+    db.expire_all()
+    assert db.query(Application).count() == 1
+    assert db.query(Application).one().position == "Data Scientist"
+
+
+def test_finder_apply_url_is_reused_instead_of_a_second_row(client, db):
+    company = _company(db, "Acme")
+    applied = _application(
+        db,
+        company,
+        "Data Analyst",
+        notes="https://acme.example/analyst",
+        applied_date=datetime(2020, 1, 1),
+        last_updated=datetime(2020, 1, 1),
+    )
+    db.commit()
+    email = _email(
+        db,
+        company="Acme",
+        position="",
+        message_id="p60-finder",
+        uid="6501",
+        received=datetime(2026, 8, 1, tzinfo=UTC),
+        body="Thank you for applying. We received your application.",
+    )
+    linked = _promote(client, email)
+    assert linked.json()["created"] is False
+    assert linked.json()["application_id"] == applied.id
+    assert linked.json()["needs_review"] is False
+    db.expire_all()
+    assert db.query(Application).count() == 1
+    assert db.get(Application, applied.id).notes.startswith("https://acme.example/analyst")
+
+
+def _memory_session():
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(bind=engine)
+    return sessionmaker(bind=engine)
+
+
+def _application_email(**kwargs):
+    email = EmailData(
+        message_id=kwargs["message_id"],
+        uid=kwargs["uid"],
+        sender="hr@example.com",
+        subject="Update",
+        date=kwargs["when"],
+        body=kwargs["body"],
+    )
+    email.is_application = kwargs.get("is_application", True)
+    email.company = kwargs.get("company")
+    email.position = kwargs.get("position")
+    email.stage = kwargs.get("stage")
+    email.confidence = kwargs.get("confidence", "high")
+    return email
+
+
+def test_review_queue_stays_small_on_a_realistic_batch(monkeypatch):
+    Session = _memory_session()
+    seed = Session()
+    acme = Company(name="Acme")
+    gamma = Company(name="Gamma")
+    seed.add_all([acme, gamma])
+    seed.flush()
+    seed.add_all(
+        [
+            Application(company_id=acme.id, position="Engineer", stage="applied"),
+            Application(company_id=gamma.id, position="Engineer", stage="applied"),
+            Application(company_id=gamma.id, position="Designer", stage="applied"),
+        ]
+    )
+    seed.commit()
+    seed.close()
+
+    import app.worker as worker_module
+
+    emails = [
+        _application_email(
+            message_id="<clear@test>",
+            uid="1",
+            company="Acme, Inc.",
+            position="Sr. Engineer",
+            stage="applied",
+            when=datetime(2026, 6, 1, tzinfo=UTC),
+            body="Thank you for applying.",
+            confidence="low",
+        ),
+        _application_email(
+            message_id="<reject@test>",
+            uid="2",
+            company="Acme",
+            position="Engineer",
+            stage="rejected",
+            when=datetime(2026, 6, 2, tzinfo=UTC),
+            body="We will not be moving forward.",
+        ),
+        _application_email(
+            message_id="<new@test>",
+            uid="3",
+            company="NewCo",
+            position="Analyst",
+            stage="applied",
+            when=datetime(2026, 6, 3, tzinfo=UTC),
+            body="Thank you for applying. We received your application.",
+        ),
+        _application_email(
+            message_id="<solo-reject@test>",
+            uid="4",
+            company="Solo",
+            position="Manager",
+            stage="rejected",
+            when=datetime(2026, 6, 4, tzinfo=UTC),
+            body="We will not be moving forward.",
+        ),
+        _application_email(
+            message_id="<solo-interview@test>",
+            uid="5",
+            company="Solo",
+            position="Manager",
+            stage="interview",
+            when=datetime(2026, 6, 5, tzinfo=UTC),
+            body="We would like to schedule an interview.",
+        ),
+        _application_email(
+            message_id="<solo-assessment@test>",
+            uid="6",
+            company="Solo",
+            position="Manager",
+            stage="assessment",
+            when=datetime(2026, 6, 6, tzinfo=UTC),
+            body="Please complete this assessment.",
+        ),
+        _application_email(
+            message_id="<gamma@test>",
+            uid="7",
+            company="Gamma",
+            position="",
+            stage="applied",
+            when=datetime(2026, 6, 7, tzinfo=UTC),
+            body="Thank you for applying. We received your application.",
+        ),
+        _application_email(
+            message_id="<ats@test>",
+            uid="8",
+            company="Lever",
+            position="Engineer",
+            stage="applied",
+            when=datetime(2026, 6, 8, tzinfo=UTC),
+            body="Thank you for applying.",
+        ),
+        _application_email(
+            message_id="<news@test>",
+            uid="9",
+            company=None,
+            position=None,
+            stage=None,
+            when=datetime(2026, 6, 9, tzinfo=UTC),
+            body="Jobs you might like",
+            is_application=False,
+            confidence="low",
+        ),
+    ]
+
+    def _settings():
+        return SimpleNamespace(
+            llm_provider="ollama",
+            groq_api_key=None,
+            email_limit=20,
+            max_emails_per_run=50,
+            stale_run_ttl_minutes=1440,
+            imap_timeout_seconds=30,
+            safe_summary=lambda: "test",
+        )
+
+    class _Processor:
+        def __init__(self, classifier):  # noqa: ANN001
+            self.email_list = list(emails)
+            self.application_emails = [item for item in emails if item.is_application]
+
+        def fetch_emails(self, limit, since_uid=1, from_date=None, to_date=None):  # noqa: ANN001
+            return self.email_list
+
+        def analyze_emails(self):
+            return self.application_emails
+
+        def get_high_confidence(self):
+            return []
+
+        def get_needs_review(self):
+            return []
+
+    monkeypatch.setattr(worker_module, "get_settings", _settings)
+    monkeypatch.setattr(worker_module, "SessionLocal", Session)
+    monkeypatch.setattr(worker_module.models.Base.metadata, "create_all", lambda bind: None)
+    monkeypatch.setattr(
+        worker_module, "build_classifier", lambda settings: SimpleNamespace(model_name="test")
+    )
+    monkeypatch.setattr(worker_module, "EmailProcessor", _Processor)
+    monkeypatch.setattr(worker_module, "_resolve_uid_cursor", lambda last_uid, timeout: 0)
+    assert worker_module.run() == 0
+
+    check = Session()
+    try:
+        reviews = check.query(EmailAnalysis).filter(EmailAnalysis.needs_review.is_(True)).all()
+        assert len(reviews) == 5
+        assert check.query(EmailAnalysis).count() == 9
+        assert check.query(Application).count() == 4
+        gamma_review = next(row for row in reviews if row.detected_company == "Gamma")
+        payload = json.loads(gamma_review.review_candidates)
+        assert len(payload["application_ids"]) == 2
+        acme = (
+            check.query(EmailAnalysis)
+            .filter(EmailAnalysis.detected_company == "Acme, Inc.")
+            .one()
+        )
+        assert acme.needs_review is False
+        assert acme.confidence == "low"
+        assert acme.application_id is not None
+    finally:
+        check.close()
+
+
+def test_duplicate_report_counts_groups_and_does_not_write(db):
+    acme = _company(db, "Acme, Inc.")
+    _application(db, acme, "Software Engineer")
+    other = _company(db, "Acme LLC")
+    _application(db, other, "Sr. Software Engineer")
+    _application(db, other, "SWE")
+    beta = _company(db, "Beta")
+    _application(db, beta, "Analyst")
+    db.commit()
+    before = db.query(Application).count()
+
+    report = duplicate_report(db)
+
+    assert report["applications"] == 4
+    assert report["strict_duplicate_groups"] == 1
+    assert report["strict_extra_rows"] == 1
+    assert report["loose_duplicate_groups"] == 1
+    assert report["loose_extra_rows"] == 2
+    assert db.query(Application).count() == before
+    db.expire_all()
+    assert db.query(Application).count() == before
+
+
+def test_linker_does_not_create_outside_a_confirmation(db):
+    company_repo = CompanyRepository(db)
+    app_repo = ApplicationRepository(db)
+    result = link_application_email(
+        company_repo,
+        app_repo,
+        "Initech",
+        "Engineer",
+        stage="rejected",
+        received=datetime.now(UTC) - timedelta(days=1),
+    )
+    assert result.application is None
+    assert result.created is False
+    assert result.needs_review is True
+    assert db.query(Application).count() == 0
