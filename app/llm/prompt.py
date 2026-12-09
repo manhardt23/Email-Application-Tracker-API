@@ -20,10 +20,19 @@ Classify as an application (is_application true) when the email is any of these:
   (background check, references, "update on your application")
 
 Set stage to exactly one of: applied, rejected, interview, assessment, offer.
-Use applied for a confirmation or "under review".
+Use applied for a confirmation or acknowledgment or "under review".
 Use rejected for any "not moving forward" / not selected / other candidates outcome.
 Rejection language outranks a thank-you in the same email.
 Use null for stage only when it is an application but the step is unclear.
+
+The company is the employer the person applied to. It is not the applicant
+tracking system or the recruiting vendor. Never use Workday, Greenhouse,
+Lever, iCIMS, Ashby, SmartRecruiters, Taleo, Jobvite, BambooHR, UKG, or
+SuccessFactors as the company. If the only organization named is one of
+those, company is null.
+
+The position is the job title at that employer. If the email does not name
+a title, position is null. Do not invent a title.
 
 DO NOT classify as an application if the email:
 - Is a job alert, digest, "new jobs for you", "jobs you might like",
