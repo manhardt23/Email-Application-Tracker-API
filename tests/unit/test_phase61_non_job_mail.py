@@ -141,6 +141,19 @@ class TestJobMailStays:
         assert is_non_job_noise(sender, subject, body) is False
         assert quick_filter(sender, subject, body) is True
 
+    def test_browser_footer_does_not_drop_job_correspondence(self):
+        sender = "recruiter@northwind.example"
+        subject = "Next steps"
+        body = (
+            "Following up on our interview. Next steps: please send your resume. "
+            "View in your browser if the formatting looks off."
+        )
+        assert is_non_job_noise(sender, subject, body) is False
+        assert quick_filter(sender, subject, body) is True
+        kept = reconcile_classification(sender, subject, body, _model(True, "interview"))
+        assert kept is not None
+        assert kept.is_application is True
+
 
 class _Scripted:
     def __init__(self, result: EmailClassification | None) -> None:

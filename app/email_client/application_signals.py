@@ -125,7 +125,6 @@ _DIGEST_PATTERNS = (
     r"\bexclusive deal\b",
     r"\border has shipped\b",
     r"\border is on the way\b",
-    r"\bview in your browser\b",
 )
 
 # Account and sign-in notices. These are not applications. A message that
