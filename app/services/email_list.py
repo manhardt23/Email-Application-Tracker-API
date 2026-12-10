@@ -1,9 +1,9 @@
 """Server-side filters for the emails list.
 
-Labels match the emails page. Needs review is every unlinked stored row
-with ``needs_review``, not the page the client already loaded. A row
-already linked to an application stays out of that queue. All (no label)
-is unfiltered, so that linked email still appears there.
+Labels match the emails page. Needs review is every stored row with
+``needs_review`` that is still unmatched: unlinked, or linked only as a
+placeholder that still has review choices. A linked row with no choices
+stays out of that queue. All (no label) is unfiltered.
 """
 
 from __future__ import annotations
@@ -100,9 +100,15 @@ def classification_clause(label: str):
     not_review = EmailAnalysis.needs_review.is_(False)
     is_app = EmailAnalysis.is_application.is_(True)
     if label == "Needs review":
+        # A title-less confirmation can be linked to a "Pending title" row
+        # and still carry the choices the person has to make. Hiding that
+        # row leaves the placeholder in place with no way to pick a title.
         return and_(
             EmailAnalysis.needs_review.is_(True),
-            EmailAnalysis.application_id.is_(None),
+            or_(
+                EmailAnalysis.application_id.is_(None),
+                EmailAnalysis.review_candidates.isnot(None),
+            ),
         )
     if label == "Not relevant":
         return and_(not_review, EmailAnalysis.is_application.is_(False))

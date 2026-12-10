@@ -1,11 +1,13 @@
-"""Review queue lists and counts only unlinked Needs review emails.
+"""Review queue lists and counts unmatched Needs review emails.
 
-A linked email stays on the unfiltered emails list. Nothing is deleted.
+A linked email with no remaining choices stays on the unfiltered emails
+list. A linked placeholder that still has review choices stays in the queue.
+Nothing is deleted.
 """
 
 from datetime import UTC, datetime
 
-from app.db.models import Application, Company, Email, EmailAnalysis
+from app.db.models import Application, Company, Email, EmailAnalysis, JobSuggestion
 
 
 def _company(session, name):
@@ -120,6 +122,41 @@ def test_review_page_and_count_skip_linked_needs_review(client, db):
     assert kept[linked.id]["application_id"] == application.id
     assert kept[linked.id]["needs_review"] is True
     assert kept[unlinked.id]["application_id"] is None
+
+
+def test_linked_placeholder_with_choices_stays_in_the_queue(client, db):
+    company = _company(db, "Northwind Traders")
+    pending = _application(db, company, "Pending title")
+    suggestion = JobSuggestion(
+        title="Operations Analyst",
+        company_name="Northwind Traders",
+        apply_url="https://jobs.northwind.example/analyst",
+        requirements_summary="Fictional suggestion.",
+    )
+    db.add(suggestion)
+    db.flush()
+    email = _email(
+        db,
+        uid="pending-choice",
+        sender="talent@northwind.example",
+        subject="We received your application",
+        needs_review=True,
+        application_id=pending.id,
+        stage="applied",
+        received=datetime(2026, 12, 4, tzinfo=UTC),
+    )
+    analysis = email.analysis
+    analysis.review_candidates = (
+        '{"application_ids": [], "suggestion_ids": [' + str(suggestion.id) + "]}"
+    )
+    db.commit()
+
+    listed = client.get("/api/v1/emails", params={"classification": "Needs review"})
+    assert listed.status_code == 200
+    assert listed.json()["total"] == 1
+    assert listed.json()["items"][0]["id"] == email.id
+    assert listed.json()["items"][0]["application_id"] == pending.id
+    assert client.get("/api/v1/emails/review-count").json() == {"count": 1}
 
 
 def test_review_count_matches_unlinked_pages(client, db):
