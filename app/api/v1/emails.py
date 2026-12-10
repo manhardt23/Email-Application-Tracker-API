@@ -306,10 +306,14 @@ def list_emails(
 @router.get("/review-count")
 @limiter.limit(EXPENSIVE_LIMIT)
 def review_queue_count(request: Request, db: DbDep, _user: ReaderUser):
-    """How many stored emails are unmatched and waiting for review."""
+    """How many unlinked stored emails are waiting for review.
+
+    Same rows as the review page (``classification=Needs review``).
+    A linked email is not counted.
+    """
     total = (
         db.query(EmailAnalysis)
-        .filter(EmailAnalysis.needs_review == True)  # noqa: E712
+        .filter(classification_clause("Needs review"))
         .count()
     )
     return {"count": total}
