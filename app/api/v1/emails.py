@@ -52,6 +52,12 @@ class EmailLinkRequest(BaseModel):
         return self
 
 
+class NotRelevantUndoRequest(BaseModel):
+    """``is_application`` is the value from before the email was marked Not relevant."""
+
+    is_application: bool
+
+
 def _requested_promote_stage(body: EmailPromoteRequest) -> str | None:
     if "stage" not in body.model_fields_set:
         return None
@@ -558,6 +564,64 @@ def dismiss_email_from_review(email_id: int, db: DbDep, _user: AdminUser):
     if email.analysis is None:
         raise HTTPException(status_code=404, detail="Email has no analysis to dismiss")
     email.analysis.needs_review = False
+    db.commit()
+    db.refresh(email)
+    return flatten_email(email)
+
+
+def _email_with_analysis(db: Session, email_id: int) -> Email:
+    email = (
+        db.query(Email)
+        .options(joinedload(Email.analysis))
+        .filter(Email.id == email_id)
+        .first()
+    )
+    if email is None:
+        raise HTTPException(status_code=404, detail="Email not found")
+    if email.analysis is None:
+        raise HTTPException(status_code=404, detail="Email has no analysis")
+    return email
+
+
+@router.post("/{email_id}/not-relevant")
+def mark_email_not_relevant(email_id: int, db: DbDep, _user: AdminUser):
+    """Mark an email Not relevant and take it out of the review queue.
+
+    Sets ``needs_review`` and ``is_application`` false. Leaves
+    ``application_id`` unchanged. Writers only, same as link and promote.
+    """
+    email = _email_with_analysis(db, email_id)
+    analysis = email.analysis
+    if analysis is None:
+        raise HTTPException(status_code=404, detail="Email has no analysis")
+    previous_is_application = bool(analysis.is_application)
+    analysis.needs_review = False
+    analysis.is_application = False
+    db.commit()
+    db.refresh(email)
+    payload = flatten_email(email)
+    payload["previous_is_application"] = previous_is_application
+    return payload
+
+
+@router.post("/{email_id}/not-relevant/undo")
+def undo_email_not_relevant(
+    email_id: int,
+    body: NotRelevantUndoRequest,
+    db: DbDep,
+    _user: AdminUser,
+):
+    """Put an email back in Needs review.
+
+    Restores ``is_application`` to the caller's previous value. Leaves
+    ``application_id`` unchanged. Writers only, same as link and promote.
+    """
+    email = _email_with_analysis(db, email_id)
+    analysis = email.analysis
+    if analysis is None:
+        raise HTTPException(status_code=404, detail="Email has no analysis")
+    analysis.needs_review = True
+    analysis.is_application = body.is_application
     db.commit()
     db.refresh(email)
     return flatten_email(email)

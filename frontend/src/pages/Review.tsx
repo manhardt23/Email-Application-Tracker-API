@@ -1,5 +1,5 @@
 import { Fragment, useState } from "react";
-import { ArrowRight, Link2 } from "lucide-react";
+import { ArrowRight, Ban, Link2 } from "lucide-react";
 
 import { ErrorState } from "../components/ErrorState";
 import { LinkDrawer } from "../components/LinkDrawer";
@@ -13,7 +13,13 @@ import { EmptyState } from "../components/ui/EmptyState";
 import { Skeleton } from "../components/ui/Skeleton";
 import { Table, Td, Th, Tr } from "../components/ui/Table";
 import { useToast } from "../components/ui/Toast";
-import { EMAILS_PAGE_SIZE, useEmails, useLinkEmail } from "../hooks/useEmails";
+import {
+  EMAILS_PAGE_SIZE,
+  useEmails,
+  useLinkEmail,
+  useMarkEmailNotRelevant,
+  useUndoEmailNotRelevant,
+} from "../hooks/useEmails";
 import { isDemoSession } from "../lib/auth";
 import { errorMessage, formatDateTime } from "../lib/format";
 import type { EmailRow, ReviewCandidate } from "../types/api";
@@ -27,6 +33,8 @@ export function Review() {
   const [linkingKey, setLinkingKey] = useState<string | null>(null);
   const query = useEmails(offset, "Needs review");
   const link = useLinkEmail();
+  const notRelevant = useMarkEmailNotRelevant();
+  const undoNotRelevant = useUndoEmailNotRelevant();
 
   const pageItems = query.data?.items ?? [];
   const total = query.data?.total ?? 0;
@@ -47,6 +55,35 @@ export function Review() {
         onSettled: () => setLinkingKey(null),
       },
     );
+  }
+
+  function markNotRelevant(email: EmailRow) {
+    notRelevant.mutate(email.id, {
+      onSuccess: (result) => {
+        toast({
+          tone: "success",
+          message: "Marked not relevant.",
+          action: {
+            label: "Undo",
+            onClick: () => {
+              undoNotRelevant.mutate(
+                {
+                  emailId: email.id,
+                  is_application: result.previous_is_application,
+                  email,
+                },
+                {
+                  onError: (e) =>
+                    toast({ tone: "error", message: errorMessage(e, "Could not undo.") }),
+                },
+              );
+            },
+          },
+        });
+      },
+      onError: (e) =>
+        toast({ tone: "error", message: errorMessage(e, "Could not mark not relevant.") }),
+    });
   }
 
   return (
@@ -80,7 +117,7 @@ export function Review() {
                   <col />
                   <col />
                   <col />
-                  <col className="w-60" />
+                  <col className="w-[24rem]" />
                 </colgroup>
                 <thead>
                   <tr>
@@ -125,6 +162,16 @@ export function Review() {
                                   onClick={() => setPromoteEmail(email)}
                                 >
                                   Promote <ArrowRight className="size-3.5" />
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="secondary"
+                                  loading={
+                                    notRelevant.isPending && notRelevant.variables === email.id
+                                  }
+                                  onClick={() => markNotRelevant(email)}
+                                >
+                                  <Ban className="size-3.5" /> Not relevant
                                 </Button>
                               </div>
                             )}

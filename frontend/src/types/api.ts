@@ -198,6 +198,16 @@ export type LinkEmailRequest = {
   suggestion_id?: number;
 };
 
+export type NotRelevantResponse = EmailRow & {
+  previous_is_application: boolean;
+};
+
+export type NotRelevantUndo = {
+  emailId: number;
+  is_application: boolean;
+  email: EmailRow;
+};
+
 // --- Jobs / stats ---
 
 export type JobTriggerResponse = {

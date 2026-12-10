@@ -178,6 +178,12 @@ def test_demo_writes_are_rejected(seeded):
             json={"application_id": application_id},
         ),
         client.post(f"/api/v1/emails/{email_id}/unlink", headers=headers),
+        client.post(f"/api/v1/emails/{email_id}/not-relevant", headers=headers),
+        client.post(
+            f"/api/v1/emails/{email_id}/not-relevant/undo",
+            headers=headers,
+            json={"is_application": True},
+        ),
         client.post(f"/api/v1/finder/suggestions/{suggestion_id}/dismiss", headers=headers),
         client.post(f"/api/v1/finder/suggestions/{suggestion_id}/apply", headers=headers),
         client.post("/api/v1/finder/search", headers=headers, json={"query": "analyst"}),
