@@ -3,12 +3,12 @@ from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel
-from sqlalchemy.orm import Session, joinedload
+from pydantic import BaseModel, model_validator
+from sqlalchemy.orm import Session, contains_eager, joinedload, object_session
 from starlette.requests import Request
 
 from app.auth.dependencies import AdminUser, CurrentUser, ReaderUser, get_db
-from app.db.models import Email, EmailAnalysis
+from app.db.models import Application, Email, EmailAnalysis, JobSuggestion
 from app.db.repositories.analysis_repo import AnalysisRepository
 from app.db.repositories.application_repo import ApplicationRepository
 from app.db.repositories.company_repo import CompanyRepository
@@ -21,7 +21,9 @@ from app.services.application_matcher import (
     UNKNOWN_POSITION,
     apply_link_review,
     link_application_email,
+    match_or_create_application,
 )
+from app.services.email_list import classification_clause, parse_classification, search_clause
 
 router = APIRouter()
 
@@ -38,7 +40,16 @@ class EmailPromoteRequest(BaseModel):
 
 
 class EmailLinkRequest(BaseModel):
-    application_id: int
+    application_id: int | None = None
+    suggestion_id: int | None = None
+
+    @model_validator(mode="after")
+    def one_target(self):
+        has_application = self.application_id is not None
+        has_suggestion = self.suggestion_id is not None
+        if has_application == has_suggestion:
+            raise ValueError("Provide application_id or suggestion_id")
+        return self
 
 
 def _requested_promote_stage(body: EmailPromoteRequest) -> str | None:
@@ -132,8 +143,101 @@ def _review_candidates(analysis: EmailAnalysis | None) -> dict | None:
     }
 
 
-def flatten_email(email: Email) -> dict:
+def _candidate_card(kind: str, row_id: int, company: str, title: str, applied_date) -> dict:
+    return {
+        "kind": kind,
+        "id": row_id,
+        "company": company,
+        "title": title,
+        "applied_date": applied_date,
+    }
+
+
+def _assemble_cards(payload: dict, apps: dict, suggestions: dict) -> list[dict]:
+    cards = []
+    for app_id in payload["application_ids"]:
+        application = apps.get(int(app_id))
+        if application is None:
+            continue
+        company = application.company.name if application.company is not None else ""
+        cards.append(
+            _candidate_card(
+                "application",
+                application.id,
+                company,
+                application.position,
+                application.applied_date,
+            )
+        )
+    for suggestion_id in payload["suggestion_ids"]:
+        suggestion = suggestions.get(int(suggestion_id))
+        if suggestion is None:
+            continue
+        cards.append(
+            _candidate_card(
+                "suggestion",
+                suggestion.id,
+                suggestion.company_name,
+                suggestion.title,
+                None,
+            )
+        )
+    return cards
+
+
+def _load_candidate_rows(session: Session, app_ids: set[int], sug_ids: set[int]):
+    apps = {}
+    suggestions = {}
+    if app_ids:
+        rows = (
+            session.query(Application)
+            .options(joinedload(Application.company))
+            .filter(Application.id.in_(app_ids))
+            .all()
+        )
+        apps = {row.id: row for row in rows}
+    if sug_ids:
+        rows = session.query(JobSuggestion).filter(JobSuggestion.id.in_(sug_ids)).all()
+        suggestions = {row.id: row for row in rows}
+    return apps, suggestions
+
+
+def _cards_for_payload(session: Session | None, payload: dict | None) -> list[dict]:
+    if session is None or not payload:
+        return []
+    apps, suggestions = _load_candidate_rows(
+        session,
+        {int(item) for item in payload["application_ids"]},
+        {int(item) for item in payload["suggestion_ids"]},
+    )
+    return _assemble_cards(payload, apps, suggestions)
+
+
+def _prefetch_cards(session: Session, emails: list[Email]) -> dict[int, list[dict]]:
+    payloads: dict[int, dict | None] = {}
+    app_ids: set[int] = set()
+    sug_ids: set[int] = set()
+    for email in emails:
+        payload = _review_candidates(email.analysis)
+        payloads[email.id] = payload
+        if not payload:
+            continue
+        app_ids.update(int(item) for item in payload["application_ids"])
+        sug_ids.update(int(item) for item in payload["suggestion_ids"])
+    apps, suggestions = _load_candidate_rows(session, app_ids, sug_ids)
+    return {
+        email_id: _assemble_cards(payload, apps, suggestions) if payload else []
+        for email_id, payload in payloads.items()
+    }
+
+
+def flatten_email(email: Email, cards: list[dict] | None = None) -> dict:
     a: EmailAnalysis | None = email.analysis
+    review = _review_candidates(a)
+    if review is not None:
+        if cards is None:
+            cards = _cards_for_payload(object_session(email), review)
+        review["candidates"] = cards
     return {
         "id": email.id,
         "message_id": email.message_id,
@@ -149,7 +253,7 @@ def flatten_email(email: Email) -> dict:
         "confidence": a.confidence if a else None,
         "needs_review": a.needs_review if a else None,
         "application_id": a.application_id if a else None,
-        "review_candidates": _review_candidates(a),
+        "review_candidates": review,
     }
 
 
@@ -161,18 +265,38 @@ def list_emails(
     _user: ReaderUser,
     limit: int = Query(100, ge=1, le=1000),
     offset: int = Query(0, ge=0),
+    classification: str | None = Query(None),
+    q: str | None = Query(None),
 ):
-    total = db.query(Email).count()
+    """List every stored email, or one classification across all pages.
+
+    ``total`` is the filtered count, not the size of the loaded page.
+    ``All`` (no classification) still returns every email.
+    """
+    try:
+        label = parse_classification(classification)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Unknown classification") from exc
+
+    query = db.query(Email)
+    searched = search_clause(q)
+    if searched is not None:
+        query = query.filter(searched)
+    loading = joinedload(Email.analysis)
+    if label is not None:
+        query = query.join(Email.analysis).filter(classification_clause(label))
+        loading = contains_eager(Email.analysis)
+    total = query.count()
     emails = (
-        db.query(Email)
-        .options(joinedload(Email.analysis))
+        query.options(loading)
         .order_by(Email.received_date.desc(), Email.id.desc())
         .limit(limit)
         .offset(offset)
         .all()
     )
+    cards = _prefetch_cards(db, emails)
     return {
-        "items": [flatten_email(e) for e in emails],
+        "items": [flatten_email(e, cards.get(e.id)) for e in emails],
         "total": total,
         "limit": limit,
         "offset": offset,
@@ -330,12 +454,12 @@ def link_email_to_application(
     db: DbDep,
     _user: AdminUser,
 ):
-    """Attach an existing, already-classified email (correspondence, thank-you,
-    automated rejection, etc.) to an existing application. Unlike ``promote``,
-    this never creates an application and never touches ``is_application``,
-    ``detected_*``, or the application's ``stage`` — it is purely a
-    record-keeping link so the application's timeline shows every related
-    email."""
+    """Attach an email to an application and clear the review queue flag.
+
+    Unlike ``promote``, this does not touch ``is_application``, ``detected_*``,
+    or the application's ``stage``. A suggestion id finds or creates the
+    application for that company and title, then links the email to it.
+    """
     email = (
         db.query(Email)
         .options(joinedload(Email.analysis))
@@ -345,9 +469,23 @@ def link_email_to_application(
     if email is None:
         raise HTTPException(status_code=404, detail="Email not found")
 
-    application = ApplicationRepository(db).get_by_id(body.application_id)
-    if application is None:
-        raise HTTPException(status_code=404, detail="Application not found")
+    if body.suggestion_id is not None:
+        suggestion = (
+            db.query(JobSuggestion).filter(JobSuggestion.id == body.suggestion_id).first()
+        )
+        if suggestion is None:
+            raise HTTPException(status_code=404, detail="Suggestion not found")
+        application, _created = match_or_create_application(
+            CompanyRepository(db),
+            ApplicationRepository(db),
+            suggestion.company_name,
+            suggestion.title,
+            company_only=False,
+        )
+    else:
+        application = ApplicationRepository(db).get_by_id(body.application_id)
+        if application is None:
+            raise HTTPException(status_code=404, detail="Application not found")
 
     analysis_repo = AnalysisRepository(db)
     analysis = email.analysis
@@ -362,6 +500,8 @@ def link_email_to_application(
         analysis.needs_review = False
 
     analysis_repo.link_to_application(analysis, application.id)
+    analysis.needs_review = False
+    analysis.review_candidates = None
     db.commit()
     db.refresh(email)
     return flatten_email(email)
