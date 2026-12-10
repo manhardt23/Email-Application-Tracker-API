@@ -3,12 +3,14 @@ import {
   Briefcase,
   Calendar,
   Cpu,
+  Inbox,
   LayoutDashboard,
   Mail,
   Search,
   type LucideIcon,
 } from "lucide-react";
 
+import { useReviewCount } from "../hooks/useEmails";
 import { isDemoSession } from "../lib/auth";
 import { cn } from "../lib/utils";
 import { BrandMark } from "./BrandMark";
@@ -20,12 +22,21 @@ const PRIMARY: Item[] = [
   { to: "/schedule", label: "Schedule", icon: Calendar },
   { to: "/applications", label: "Applications", icon: Briefcase },
   { to: "/emails", label: "Emails", icon: Mail },
+  { to: "/review", label: "Review", icon: Inbox },
   { to: "/finder", label: "Job finder", icon: Search },
 ];
 
 const ADMIN: Item[] = [{ to: "/jobs", label: "Jobs & workers", icon: Cpu }];
 
-function NavItem({ item, onNavigate }: { item: Item; onNavigate?: () => void }) {
+function NavItem({
+  item,
+  badgeCount,
+  onNavigate,
+}: {
+  item: Item;
+  badgeCount?: number;
+  onNavigate?: () => void;
+}) {
   const Icon = item.icon;
   return (
     <NavLink
@@ -41,14 +52,31 @@ function NavItem({ item, onNavigate }: { item: Item; onNavigate?: () => void }) 
         )
       }
     >
-      <Icon className="size-[15px] shrink-0" aria-hidden />
-      {item.label}
+      {({ isActive }) => (
+        <>
+          <Icon className="size-[15px] shrink-0" aria-hidden />
+          <span className="min-w-0 flex-1">{item.label}</span>
+          {badgeCount == null ? null : (
+            <span
+              aria-label={`${badgeCount} need review`}
+              className={cn(
+                "min-w-[1.25rem] rounded-full px-1.5 text-center text-[11px] font-medium tabular-nums",
+                isActive ? "bg-white/20 text-on-inverse" : "bg-[#fff7ea] text-[#b45309]",
+              )}
+            >
+              {badgeCount}
+            </span>
+          )}
+        </>
+      )}
     </NavLink>
   );
 }
 
 export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
   const demo = isDemoSession();
+  const reviewCount = useReviewCount();
+  const waiting = reviewCount.data?.count;
   return (
     <div className="flex h-full flex-col gap-1 px-3.5 py-[18px]">
       <div className="mb-4 flex items-center gap-2.5 px-1">
@@ -61,7 +89,12 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
 
       <nav className="flex flex-col gap-0.5">
         {PRIMARY.map((item) => (
-          <NavItem key={item.to} item={item} onNavigate={onNavigate} />
+          <NavItem
+            key={item.to}
+            item={item}
+            badgeCount={item.to === "/review" ? waiting : undefined}
+            onNavigate={onNavigate}
+          />
         ))}
       </nav>
 

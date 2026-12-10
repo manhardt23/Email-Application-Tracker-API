@@ -35,6 +35,7 @@ export function createQueryKeys(scope: string) {
       list: (offset: number, classification = "all", q = "") =>
         key(["emails", "list", offset, classification, q]),
       review: key(["emails", "review"]),
+      reviewCount: key(["emails", "review-count"]),
     },
     jobs: {
       all: key(["jobs"]),

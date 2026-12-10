@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { ArrowRight, Link2, Search, Unlink } from "lucide-react";
 
@@ -6,7 +6,6 @@ import { ErrorState } from "../components/ErrorState";
 import { LinkDrawer } from "../components/LinkDrawer";
 import { PageHeader } from "../components/PageHeader";
 import { PromoteDrawer } from "../components/PromoteDrawer";
-import { ReviewCandidates } from "../components/ReviewCandidates";
 import { Button } from "../components/ui/Button";
 import { Card } from "../components/ui/Card";
 import { ClassificationTag } from "../components/ui/ClassificationTag";
@@ -16,11 +15,11 @@ import { Input } from "../components/ui/Input";
 import { Skeleton } from "../components/ui/Skeleton";
 import { Table, Td, Th, Tr } from "../components/ui/Table";
 import { useToast } from "../components/ui/Toast";
-import { EMAILS_PAGE_SIZE, useEmails, useLinkEmail, useUnlinkEmail } from "../hooks/useEmails";
+import { EMAILS_PAGE_SIZE, useEmails, useUnlinkEmail } from "../hooks/useEmails";
 import { isDemoSession } from "../lib/auth";
 import { errorMessage, formatDateTime } from "../lib/format";
 import { classifyEmail } from "../lib/semantic";
-import type { EmailRow, ReviewCandidate } from "../types/api";
+import type { EmailRow } from "../types/api";
 
 const CLASS_FILTERS = [
   { value: "all", label: "All" },
@@ -28,7 +27,6 @@ const CLASS_FILTERS = [
   { value: "Acknowledgement", label: "Acknowledgement" },
   { value: "Offer", label: "Offer" },
   { value: "Rejection", label: "Rejection" },
-  { value: "Needs review", label: "Needs review" },
   { value: "Not relevant", label: "Not relevant" },
 ];
 
@@ -41,10 +39,8 @@ export function Emails() {
   const [classFilter, setClassFilter] = useState("all");
   const [promoteEmail, setPromoteEmail] = useState<EmailRow | null>(null);
   const [linkEmail, setLinkEmail] = useState<EmailRow | null>(null);
-  const [linkingKey, setLinkingKey] = useState<string | null>(null);
   const query = useEmails(offset, classFilter, debouncedSearch);
   const unlink = useUnlinkEmail();
-  const link = useLinkEmail();
 
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedSearch(search), 300);
@@ -65,23 +61,6 @@ export function Emails() {
   const pageItems = query.data?.items ?? [];
   const total = query.data?.total ?? 0;
   const hasNextPage = offset + pageItems.length < total;
-
-  function linkCandidate(email: EmailRow, candidate: ReviewCandidate) {
-    const key = `${email.id}-${candidate.kind}-${candidate.id}`;
-    setLinkingKey(key);
-    const body =
-      candidate.kind === "suggestion"
-        ? { suggestion_id: candidate.id }
-        : { application_id: candidate.id };
-    link.mutate(
-      { emailId: email.id, body },
-      {
-        onSuccess: () => toast({ tone: "success", message: "Email linked to application." }),
-        onError: (e) => toast({ tone: "error", message: errorMessage(e, "Could not link email.") }),
-        onSettled: () => setLinkingKey(null),
-      },
-    );
-  }
 
   return (
     <>
@@ -154,14 +133,8 @@ export function Emails() {
                   </tr>
                 </thead>
                 <tbody>
-                  {pageItems.map((e) => {
-                    const candidates =
-                      classifyEmail(e).label === "Needs review"
-                        ? (e.review_candidates?.candidates ?? [])
-                        : [];
-                    return (
-                    <Fragment key={e.id}>
-                    <Tr className={candidates.length > 0 ? "[&>td]:border-b-0" : undefined}>
+                  {pageItems.map((e) => (
+                    <Tr key={e.id}>
                       <Td className="truncate pl-3 font-mono text-[12px] text-text" title={e.sender}>
                         {e.sender}
                       </Td>
@@ -169,7 +142,18 @@ export function Emails() {
                         {e.subject || "(no subject)"}
                       </Td>
                       <Td className="overflow-hidden">
-                        <ClassificationTag email={e} />
+                        <span className="inline-flex items-center gap-2">
+                          <ClassificationTag email={e} />
+                          {classifyEmail(e).label === "Needs review" ? (
+                            <Link
+                              to="/review"
+                              className="text-[11px] text-[#b45309] hover:underline"
+                              onClick={(ev) => ev.stopPropagation()}
+                            >
+                              Review
+                            </Link>
+                          ) : null}
+                        </span>
                       </Td>
                       <Td className="truncate font-mono text-text-3">{formatDateTime(e.received_date)}</Td>
                       <Td className="sticky right-0 z-10 whitespace-nowrap bg-surface text-right">
@@ -214,23 +198,7 @@ export function Emails() {
                         )}
                       </Td>
                     </Tr>
-                    {candidates.length > 0 ? (
-                      <tr>
-                        <td colSpan={5} className="border-b border-line px-2 pb-3">
-                          <ReviewCandidates
-                            candidates={candidates}
-                            demo={demo}
-                            linkingKey={
-                              linkingKey?.startsWith(`${e.id}-`) ? linkingKey.slice(`${e.id}-`.length) : null
-                            }
-                            onLink={(candidate) => linkCandidate(e, candidate)}
-                          />
-                        </td>
-                      </tr>
-                    ) : null}
-                    </Fragment>
-                    );
-                  })}
+                  ))}
                 </tbody>
               </Table>
             </div>

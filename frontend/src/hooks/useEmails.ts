@@ -26,6 +26,13 @@ export function useEmails(offset: number, classification = "all", q = "") {
   });
 }
 
+export function useReviewCount() {
+  return useQuery({
+    queryKey: queryKeys.emails.reviewCount,
+    queryFn: async () => (await api.get<{ count: number }>("/emails/review-count")).data,
+  });
+}
+
 /** Promote invalidates emails + review + applications + dashboard (design contract). */
 export function usePromoteEmail() {
   const qc = useQueryClient();

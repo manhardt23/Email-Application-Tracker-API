@@ -7,6 +7,7 @@ import { Applications } from "./pages/Applications";
 import { Dashboard } from "./pages/Dashboard";
 import { DemoEntry } from "./pages/DemoEntry";
 import { Emails } from "./pages/Emails";
+import { Review } from "./pages/Review";
 import { Forbidden } from "./pages/Forbidden";
 import { JobFinder } from "./pages/JobFinder";
 import { JobsAdmin } from "./pages/JobsAdmin";
@@ -63,6 +64,14 @@ export default function App() {
           element={
             <RequireReader>
               <Emails />
+            </RequireReader>
+          }
+        />
+        <Route
+          path="review"
+          element={
+            <RequireReader>
+              <Review />
             </RequireReader>
           }
         />

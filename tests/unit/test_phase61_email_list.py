@@ -284,3 +284,32 @@ def test_linking_a_suggestion_candidate_creates_the_application(client, db):
     assert linked.json()["needs_review"] is False
     assert linked.json()["application_id"] is not None
     assert linked.json()["is_application"] is True
+
+
+def test_review_count_is_the_unmatched_queue(client, db):
+    _email(
+        db,
+        sender="news@weekly.example",
+        subject="Weekly digest",
+        uid="noise",
+        needs_review=False,
+        is_application=False,
+        stage=None,
+    )
+    _email(
+        db,
+        sender="talent@northwind.example",
+        subject="Interview reminder",
+        uid="waiting",
+        needs_review=True,
+        stage="interview",
+    )
+    db.commit()
+
+    counted = client.get("/api/v1/emails/review-count")
+    assert counted.status_code == 200
+    assert counted.json() == {"count": 1}
+    listed = client.get("/api/v1/emails", params={"classification": "Needs review"})
+    assert listed.json()["total"] == 1
+    everything = client.get("/api/v1/emails")
+    assert everything.json()["total"] == 2
