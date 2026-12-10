@@ -320,6 +320,74 @@ def test_one_suggestion_fills_a_pending_title_and_several_stay_blank(client, db)
     pending = db.query(Application).filter(Application.position == PENDING_POSITION).one()
     assert pending.position == PENDING_POSITION
 
+    queued = client.get("/api/v1/emails", params={"classification": "Needs review"})
+    assert queued.status_code == 200
+    assert [item["id"] for item in queued.json()["items"]] == [ambiguous.id]
+    suggestion_ids = queued.json()["items"][0]["review_candidates"]["suggestion_ids"]
+    chosen = suggestion_ids[0]
+    linked = client.post(
+        f"/api/v1/emails/{ambiguous.id}/link",
+        json={"suggestion_id": chosen},
+    )
+    assert linked.status_code == 200
+    assert linked.json()["needs_review"] is False
+    assert linked.json()["application_id"] == pending.id
+    db.expire_all()
+    stored = db.get(Application, pending.id)
+    assert stored is not None
+    assert stored.position != PENDING_POSITION
+    assert stored.notes
+    assert db.query(Application).filter(Application.position == PENDING_POSITION).count() == 0
+
+
+def test_choosing_an_existing_title_drops_the_pending_placeholder(client, db):
+    company = _company(db, "Beta")
+    existing = _application(
+        db,
+        company,
+        "Data Scientist",
+        applied_date=datetime(2020, 1, 1),
+        last_updated=datetime(2020, 1, 1),
+    )
+    suggestion = JobSuggestion(
+        title="Data Scientist",
+        company_name="Beta",
+        requirements_summary="SQL",
+        apply_url="https://beta.example/data",
+    )
+    other = JobSuggestion(
+        title="Product Manager",
+        company_name="Beta",
+        requirements_summary="Roadmaps",
+        apply_url="https://beta.example/pm",
+    )
+    db.add_all([suggestion, other])
+    db.commit()
+    email = _email(
+        db,
+        company="Beta",
+        position="",
+        message_id="p60-existing-title",
+        uid="6303",
+        body="Thank you for applying. We received your application.",
+    )
+    waiting = _promote(client, email)
+    assert waiting.json()["created"] is True
+    assert waiting.json()["position"] == PENDING_POSITION
+    pending_id = waiting.json()["application_id"]
+    assert pending_id != existing.id
+    linked = client.post(
+        f"/api/v1/emails/{email.id}/link",
+        json={"suggestion_id": suggestion.id},
+    )
+    assert linked.status_code == 200
+    assert linked.json()["application_id"] == existing.id
+    assert linked.json()["needs_review"] is False
+    db.expire_all()
+    assert db.get(Application, pending_id) is None
+    assert db.query(Application).count() == 1
+    assert db.get(EmailAnalysis, db.query(EmailAnalysis).one().id).application_id == existing.id
+
 
 def test_later_email_fills_the_one_pending_title(client, db):
     first = _email(

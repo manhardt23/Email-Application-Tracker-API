@@ -79,6 +79,45 @@ def apply_link_review(analysis, result: LinkResult) -> None:
     analysis.review_candidates = result.candidates_json() if result.needs_review else None
 
 
+def application_for_suggestion(
+    company_repo: CompanyRepository,
+    app_repo: ApplicationRepository,
+    suggestion: JobSuggestion,
+    current: Application | None,
+) -> Application:
+    """The application a review suggestion should attach to.
+
+    A pending-title row already stored for this employer is renamed when no
+    saved row has this title. Choosing the suggestion then does not insert
+    a second job next to the placeholder.
+    """
+    company_name = suggestion.company_name or ""
+    title = (suggestion.title or "").strip()
+    if (
+        current is not None
+        and title_is_missing(current.position)
+        and normalize_company(_company_name(current)) == normalize_company(company_name)
+        and title
+        and not title_is_missing(title)
+    ):
+        existing = _find_link_target(app_repo, company_name, title, company_only=False)
+        if existing is not None and existing.id != current.id:
+            return existing
+        if existing is None:
+            current.position = title
+            if not (current.notes or "").strip() and (suggestion.apply_url or "").strip():
+                current.notes = _notes_for_suggestion(suggestion)
+            return current
+    application, _created = match_or_create_application(
+        company_repo,
+        app_repo,
+        company_name,
+        title or UNKNOWN_POSITION,
+        company_only=False,
+    )
+    return application
+
+
 def match_or_create_application(
     company_repo: CompanyRepository,
     app_repo: ApplicationRepository,
