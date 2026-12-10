@@ -49,6 +49,8 @@ class EmailData:
                 "quick_filter=rejected provider=%s latency_ms=0 outcome=filtered", provider
             )
             self.is_application = False
+            # Filtered mail is Not relevant. "low" would flag Needs review.
+            self.confidence = "medium"
             return False
 
         start = perf_counter()
@@ -75,6 +77,7 @@ class EmailData:
                 "unreadable_response" if unreadable else "no_classification",
             )
             self.is_application = False
+            self.confidence = "medium"
             return False
 
         self.is_application = result.is_application

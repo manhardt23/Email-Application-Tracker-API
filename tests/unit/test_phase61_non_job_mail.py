@@ -1,0 +1,151 @@
+"""Obvious non-job mail is not an application. ATS interviews stay in."""
+
+import pytest
+
+from app.email_client.application_signals import (
+    is_non_job_noise,
+    reconcile_classification,
+)
+from app.email_client.quick_filter import quick_filter
+from app.llm.base import EmailClassification
+from app.services.email_service import EmailData
+
+PROMO = (
+    "deals@shop.example",
+    "This weekend only",
+    "Shop now and take 40% off with promo code WEEKEND. Free shipping on every gift card.",
+)
+NEWSLETTER = (
+    "news@letters.example",
+    "TLDR",
+    "TLDR newsletter: five links worth reading. View in your browser.",
+)
+SECURITY = (
+    "no-reply@accounts.example",
+    "Security alert",
+    "New sign-in to your account. If this was not you, reset your password.",
+)
+BILLING = (
+    "statements@loans.example",
+    "Your statement is ready",
+    "Your student loan statement is available. Amount due is listed on the statement.",
+)
+JOB_ALERT = (
+    "jobs-noreply@linkedin.com",
+    "Job alert",
+    "12 new jobs near you. Jobs you might like based on your profile.",
+)
+LENSA = (
+    "alerts@mail.lensa.com",
+    "New roles",
+    "A few new roles were posted today.",
+)
+ASHBY_REMINDER = (
+    "notifications@ashbyhq.com",
+    "Reminder: your interview",
+    "Reminder: your interview with Northwind Traders is tomorrow. "
+    "Unsubscribe from Ashby notifications.",
+)
+GREENHOUSE_INVITE = (
+    "notifications@greenhouse.io",
+    "Next step",
+    "We would like to schedule an interview for the analyst role.",
+)
+WEBEX = (
+    "noreply@webex.example",
+    "Network Technician interview",
+    "You are invited to a Webex meeting for the Network Technician interview.",
+)
+
+
+def _model(is_application: bool, stage: str | None = None) -> EmailClassification:
+    return EmailClassification(
+        is_application=is_application,
+        company="Example Co",
+        position="Analyst",
+        stage=stage,
+        confidence="high",
+    )
+
+
+class TestNonJobSamples:
+    @pytest.mark.parametrize(
+        ("sender", "subject", "body"),
+        [PROMO, NEWSLETTER, SECURITY, BILLING, JOB_ALERT, LENSA],
+    )
+    def test_obvious_non_job_mail_is_skipped(self, sender: str, subject: str, body: str):
+        assert quick_filter(sender, subject, body) is False
+        assert is_non_job_noise(sender, subject, body) is True
+
+    @pytest.mark.parametrize(
+        ("sender", "subject", "body"),
+        [PROMO, NEWSLETTER, SECURITY, BILLING, JOB_ALERT],
+    )
+    def test_a_model_yes_does_not_keep_obvious_non_job_mail(
+        self, sender: str, subject: str, body: str
+    ):
+        overridden = reconcile_classification(sender, subject, body, _model(True, "applied"))
+        assert overridden is not None
+        assert overridden.is_application is False
+        assert overridden.confidence == "medium"
+
+        email = EmailData(
+            message_id="<noise@example>",
+            uid="noise",
+            sender=sender,
+            subject=subject,
+            date=None,
+            body=body,
+        )
+        assert email.classify(_Scripted(_model(True, "applied"))) is False
+        assert email.is_application is False
+        assert email.confidence == "medium"
+
+
+class TestJobMailStays:
+    @pytest.mark.parametrize(
+        ("sender", "subject", "body"),
+        [ASHBY_REMINDER, GREENHOUSE_INVITE, WEBEX],
+    )
+    def test_ats_and_meeting_interviews_stay_job_related(
+        self, sender: str, subject: str, body: str
+    ):
+        assert is_non_job_noise(sender, subject, body) is False
+        assert quick_filter(sender, subject, body) is True
+        email = EmailData(
+            message_id="<interview@example>",
+            uid="interview",
+            sender=sender,
+            subject=subject,
+            date=None,
+            body=body,
+        )
+        assert email.classify(_Scripted(_model(False))) is True
+        assert email.is_application is True
+        assert email.stage == "interview"
+
+    def test_confirmation_with_a_marketing_footer_stays_an_application(self):
+        sender = "talent@northwind.example"
+        subject = "Application received"
+        body = (
+            "Thank you for applying. We received your application. "
+            "Unsubscribe from this newsletter. Shop now."
+        )
+        assert is_non_job_noise(sender, subject, body) is False
+        assert quick_filter(sender, subject, body) is True
+
+    def test_security_wording_does_not_drop_an_interview(self):
+        sender = "talent@northwind.example"
+        subject = "Security engineer interview"
+        body = "Your interview for the security engineer role is tomorrow."
+        assert is_non_job_noise(sender, subject, body) is False
+        assert quick_filter(sender, subject, body) is True
+
+
+class _Scripted:
+    def __init__(self, result: EmailClassification | None) -> None:
+        self.result = result
+        self.provider_name = "scripted"
+
+    def classify_email(self, sender: str, subject: str, body: str) -> EmailClassification | None:
+        return self.result

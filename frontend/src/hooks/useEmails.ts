@@ -12,13 +12,24 @@ import type {
 
 const PAGE_SIZE = 50;
 
-export function useEmails(offset: number) {
+export function useEmails(offset: number, classification = "all", q = "") {
   return useQuery({
-    queryKey: queryKeys.emails.list(offset),
-    queryFn: async () =>
-      (await api.get<Paginated<EmailRow>>("/emails", { params: { limit: PAGE_SIZE, offset } }))
-        .data,
+    queryKey: queryKeys.emails.list(offset, classification, q),
+    queryFn: async () => {
+      const params: Record<string, string | number> = { limit: PAGE_SIZE, offset };
+      if (classification !== "all") params.classification = classification;
+      const term = q.trim();
+      if (term) params.q = term;
+      return (await api.get<Paginated<EmailRow>>("/emails", { params })).data;
+    },
     placeholderData: keepPreviousData,
+  });
+}
+
+export function useReviewCount() {
+  return useQuery({
+    queryKey: queryKeys.emails.reviewCount,
+    queryFn: async () => (await api.get<{ count: number }>("/emails/review-count")).data,
   });
 }
 
@@ -45,6 +56,7 @@ export function useLinkEmail() {
       (await api.post<EmailRow>(`/emails/${emailId}/link`, body)).data,
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: queryKeys.emails.all });
+      qc.invalidateQueries({ queryKey: queryKeys.emails.review });
       qc.invalidateQueries({ queryKey: queryKeys.applications.all });
     },
   });

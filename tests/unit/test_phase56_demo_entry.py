@@ -38,7 +38,7 @@ def test_read_pages_allow_demo_and_jobs_stay_admin():
     app = _text("App.tsx")
     guards = _text("components/guards.tsx")
     assert "RequireReader" in app
-    assert app.count("<RequireReader>") == 6
+    assert app.count("<RequireReader>") == 7
     assert "<RequireAdmin>" in app
     assert "JobsAdmin" in app
     assert "isDemoSession()" in guards

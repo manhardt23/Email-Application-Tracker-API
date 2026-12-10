@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { ArrowRight, Link2, Search, Unlink } from "lucide-react";
 
@@ -27,7 +27,6 @@ const CLASS_FILTERS = [
   { value: "Acknowledgement", label: "Acknowledgement" },
   { value: "Offer", label: "Offer" },
   { value: "Rejection", label: "Rejection" },
-  { value: "Needs review", label: "Needs review" },
   { value: "Not relevant", label: "Not relevant" },
 ];
 
@@ -36,11 +35,21 @@ export function Emails() {
   const toast = useToast();
   const [offset, setOffset] = useState(0);
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [classFilter, setClassFilter] = useState("all");
   const [promoteEmail, setPromoteEmail] = useState<EmailRow | null>(null);
   const [linkEmail, setLinkEmail] = useState<EmailRow | null>(null);
-  const query = useEmails(offset);
+  const query = useEmails(offset, classFilter, debouncedSearch);
   const unlink = useUnlinkEmail();
+
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(search), 300);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  useEffect(() => {
+    setOffset(0);
+  }, [classFilter, debouncedSearch]);
 
   function handleUnlink(email: EmailRow) {
     unlink.mutate(email.id, {
@@ -49,21 +58,8 @@ export function Emails() {
     });
   }
 
-  const pageItems = useMemo(() => query.data?.items ?? [], [query.data]);
+  const pageItems = query.data?.items ?? [];
   const total = query.data?.total ?? 0;
-
-  const filtered = useMemo(() => {
-    const term = search.trim().toLowerCase();
-    return pageItems.filter((e) => {
-      const matchesSearch =
-        !term ||
-        e.sender.toLowerCase().includes(term) ||
-        (e.subject ?? "").toLowerCase().includes(term);
-      const matchesClass = classFilter === "all" || classifyEmail(e).label === classFilter;
-      return matchesSearch && matchesClass;
-    });
-  }, [pageItems, search, classFilter]);
-
   const hasNextPage = offset + pageItems.length < total;
 
   return (
@@ -83,7 +79,11 @@ export function Emails() {
         </div>
         <div className="flex flex-wrap gap-1.5">
           {CLASS_FILTERS.map((f) => (
-            <FilterPill key={f.value} active={classFilter === f.value} onClick={() => setClassFilter(f.value)}>
+            <FilterPill
+              key={f.value}
+              active={classFilter === f.value}
+              onClick={() => setClassFilter(f.value)}
+            >
               {f.label}
             </FilterPill>
           ))}
@@ -101,12 +101,12 @@ export function Emails() {
           <div className="p-4">
             <ErrorState error={query.error} onRetry={() => query.refetch()} />
           </div>
-        ) : filtered.length === 0 ? (
+        ) : pageItems.length === 0 ? (
           <div className="p-4">
             <EmptyState
-              title={pageItems.length > 0 ? "No emails match these filters." : "No emails ingested yet."}
+              title={offset > 0 || classFilter !== "all" || debouncedSearch ? "No emails match these filters." : "No emails ingested yet."}
               description={
-                pageItems.length > 0
+                offset > 0 || classFilter !== "all" || debouncedSearch
                   ? "Adjust search or classification filters."
                   : "Trigger an email check from Jobs & workers to ingest messages."
               }
@@ -133,7 +133,7 @@ export function Emails() {
                   </tr>
                 </thead>
                 <tbody>
-                  {filtered.map((e) => (
+                  {pageItems.map((e) => (
                     <Tr key={e.id}>
                       <Td className="truncate pl-3 font-mono text-[12px] text-text" title={e.sender}>
                         {e.sender}
@@ -142,7 +142,18 @@ export function Emails() {
                         {e.subject || "(no subject)"}
                       </Td>
                       <Td className="overflow-hidden">
-                        <ClassificationTag email={e} />
+                        <span className="inline-flex items-center gap-2">
+                          <ClassificationTag email={e} />
+                          {classifyEmail(e).label === "Needs review" ? (
+                            <Link
+                              to="/review"
+                              className="text-[11px] text-[#b45309] hover:underline"
+                              onClick={(ev) => ev.stopPropagation()}
+                            >
+                              Review
+                            </Link>
+                          ) : null}
+                        </span>
                       </Td>
                       <Td className="truncate font-mono text-text-3">{formatDateTime(e.received_date)}</Td>
                       <Td className="sticky right-0 z-10 whitespace-nowrap bg-surface text-right">

@@ -8,8 +8,11 @@ These patterns only do two narrower jobs:
 - Override the model when the wording is unambiguous, and refuse job
   alerts and newsletters the model sometimes accepts.
 
-Ordinary marketing stays out. A footer that says "apply now" does not
-cancel a real confirmation or rejection.
+Ordinary marketing, newsletters, account or security notices, billing
+statements, and job-alert digests stay out. A footer that says "apply now"
+does not cancel a real confirmation or rejection. Interview invites and
+reminders from ATS vendors, and meeting invites tied to an interview, stay
+job-related.
 """
 
 from __future__ import annotations
@@ -23,9 +26,9 @@ from app.llm.normalization import canonicalize_stage, clean_optional_text
 
 logger = logging.getLogger(__name__)
 
-# Sender domains that mostly send alerts. Real application mail from these
-# still passes when the wording is an explicit lifecycle signal.
-JOB_BOARD_DOMAINS = (
+# Job-alert boards. Mail from these is not an application unless the wording
+# is an explicit lifecycle signal (confirmation, rejection, interview, offer).
+ALERT_BOARD_DOMAINS = (
     "indeed.com",
     "indeedmail.com",
     "indeedemail.com",
@@ -40,6 +43,14 @@ JOB_BOARD_DOMAINS = (
     "dice.com",
     "simplyhired.com",
     "snagajob.com",
+    "naukri.com",
+    "shine.com",
+    "lensa.com",
+)
+
+# Applicant-tracking vendors. An interview invite or reminder from these stays
+# job-related. A bare alert with no lifecycle wording does not.
+ATS_DOMAINS = (
     "jobvite.com",
     "greenhouse.io",
     "greenhouse-mail.io",
@@ -55,9 +66,11 @@ JOB_BOARD_DOMAINS = (
     "successfactors.com",
     "taleo.net",
     "workable.com",
-    "naukri.com",
-    "shine.com",
 )
+
+# Sender domains that mostly send alerts. Real application mail from these
+# still passes when the wording is an explicit lifecycle signal.
+JOB_BOARD_DOMAINS = ALERT_BOARD_DOMAINS + ATS_DOMAINS
 
 _LIFECYCLE_STAGES = {"applied", "rejected", "interview", "offer", "assessment"}
 _STAGE_RANK = {
@@ -95,6 +108,62 @@ _DIGEST_PATTERNS = (
     r"\bopen positions?\b",
     r"\bcareer opportunities\b",
     r"\blooking for (?:an? )?(?:software )?engineers?\b",
+    r"\b\d+\s+new jobs\b",
+    r"\bjobs near you\b",
+    r"\bjobs in your area\b",
+    r"\btldr\b",
+    r"\bshop now\b",
+    r"\bpromo code\b",
+    r"\bcoupon\b",
+    r"\bfree shipping\b",
+    r"\bgift card\b",
+    r"\bflash sale\b",
+    r"\brewards points\b",
+    r"\bkeep your streak\b",
+    r"\b\d+[- ]day streak\b",
+    r"\bweekly ad\b",
+    r"\bexclusive deal\b",
+    r"\border has shipped\b",
+    r"\border is on the way\b",
+    r"\bview in your browser\b",
+)
+
+# Account and sign-in notices. These are not applications. A message that
+# also has an explicit lifecycle signal is handled before these run.
+_SECURITY_PATTERNS = (
+    r"\bsecurity alert\b",
+    r"\bnew sign[- ]in\b",
+    r"\bsign[- ]in (?:attempt|from)\b",
+    r"\bpassword (?:was |has been )?(?:reset|changed)\b",
+    r"\bverify your (?:email )?account\b",
+    r"\b2[- ]step verification\b",
+    r"\btwo[- ]step verification\b",
+    r"\bsuspicious (?:sign[- ]in|activity|login)\b",
+    r"\bunusual (?:sign[- ]in|activity)\b",
+    r"\baccount (?:security|recovery) (?:alert|notice)\b",
+)
+
+# Bills and statements. "Offer" and "application" in a loan or utility
+# notice are not a job.
+_BILLING_PATTERNS = (
+    r"\b(?:billing|account|monthly|loan) statement\b",
+    r"\bstudent loan\b",
+    r"\bpayment (?:is )?due\b",
+    r"\bamount due\b",
+    r"\byour bill (?:is|for)\b",
+    r"\bbill is ready\b",
+    r"\bstatement is (?:ready|available)\b",
+)
+
+# A calendar or meeting invite that names an interview. Newsletters are
+# excluded by the caller; "interview with our CEO" is a digest, not this.
+_MEETING_INVITE_PATTERNS = (
+    r"\byou(?:'re| are) invited\b",
+    r"\binvitation:\s",
+    r"\bplease join\b",
+    r"\bjoin (?:the |your |a |this )?(?:webex|zoom|teams|google meet|meeting)\b",
+    r"\b(?:webex|zoom|google meet|microsoft teams) meeting\b",
+    r"\bmeeting (?:id|link|password|invite)\b",
 )
 
 _REJECT_ALWAYS = (
@@ -166,6 +235,9 @@ _INTERVIEW = (
     r"\bphone screen\b.{0,40}\b(?:schedule|invite|invitation|with|for the)\b",
     r"\bnext round of interviews?\b",
     r"\b(?:complete|initiate|start|your) (?:a |the |your )?background check\b",
+    r"\binterview reminders?\b",
+    r"\breminders?\b.{0,24}\byour interviews?\b",
+    r"\bupcoming interviews?\b",
 )
 
 _APPLIED_STRONG = (
@@ -220,6 +292,9 @@ _JOB_CONTEXT = re.compile(
 )
 
 _DIGEST_RE = tuple(re.compile(p) for p in _DIGEST_PATTERNS)
+_SECURITY_RE = tuple(re.compile(p) for p in _SECURITY_PATTERNS)
+_BILLING_RE = tuple(re.compile(p) for p in _BILLING_PATTERNS)
+_MEETING_INVITE_RE = tuple(re.compile(p) for p in _MEETING_INVITE_PATTERNS)
 _REJECT_ALWAYS_RE = tuple(re.compile(p) for p in _REJECT_ALWAYS)
 _REJECT_CONTEXT_RE = tuple(re.compile(p) for p in _REJECT_WITH_CONTEXT)
 _OFFER_RE = tuple(re.compile(p) for p in _OFFER)
@@ -228,6 +303,9 @@ _INTERVIEW_RE = tuple(re.compile(p) for p in _INTERVIEW)
 _APPLIED_STRONG_RE = tuple(re.compile(p) for p in _APPLIED_STRONG)
 _APPLIED_WEAK_RE = tuple(re.compile(p) for p in _APPLIED_WEAK)
 _KEYWORD_RE = tuple(re.compile(p) for p in _KEYWORD_PATTERNS)
+_ATS_INTERVIEW_RE = re.compile(
+    r"\b(?:interviews?|webex|zoom|google meet|microsoft teams)\b"
+)
 
 
 @dataclass(frozen=True)
@@ -256,11 +334,23 @@ def _sender_domain(sender: str | None) -> str | None:
     return match.group(1).lower() if match else None
 
 
-def is_job_board_sender(sender: str | None) -> bool:
+def _domain_in(sender: str | None, domains: tuple[str, ...]) -> bool:
     domain = _sender_domain(sender)
     if not domain:
         return False
-    return any(domain == known or domain.endswith("." + known) for known in JOB_BOARD_DOMAINS)
+    return any(domain == known or domain.endswith("." + known) for known in domains)
+
+
+def is_job_board_sender(sender: str | None) -> bool:
+    return _domain_in(sender, JOB_BOARD_DOMAINS)
+
+
+def is_alert_board_sender(sender: str | None) -> bool:
+    return _domain_in(sender, ALERT_BOARD_DOMAINS)
+
+
+def is_ats_sender(sender: str | None) -> bool:
+    return _domain_in(sender, ATS_DOMAINS)
 
 
 def _matches(patterns: tuple[re.Pattern[str], ...], text: str) -> bool:
@@ -269,6 +359,28 @@ def _matches(patterns: tuple[re.Pattern[str], ...], text: str) -> bool:
 
 def is_digest_or_newsletter(text: str) -> bool:
     return _matches(_DIGEST_RE, text)
+
+
+def is_account_security(text: str) -> bool:
+    return _matches(_SECURITY_RE, text)
+
+
+def is_billing_statement(text: str) -> bool:
+    return _matches(_BILLING_RE, text)
+
+
+def meeting_invite_for_interview(text: str) -> bool:
+    """A meeting invite that names an interview, not a newsletter mention."""
+    if re.search(r"\binterviews?\b", text) is None:
+        return False
+    return _matches(_MEETING_INVITE_RE, text)
+
+
+def ats_interview_correspondence(sender: str | None, text: str) -> bool:
+    """An ATS interview invite or reminder that the lifecycle patterns missed."""
+    if not is_ats_sender(sender):
+        return False
+    return _ATS_INTERVIEW_RE.search(text) is not None
 
 
 def infer_stage_from_text(text: str) -> str | None:
@@ -288,6 +400,8 @@ def infer_stage_from_text(text: str) -> str | None:
         return "assessment"
     if _matches(_INTERVIEW_RE, text):
         return "interview"
+    if not digest and meeting_invite_for_interview(text):
+        return "interview"
     if _matches(_APPLIED_STRONG_RE, text):
         return "applied"
     if _matches(_APPLIED_WEAK_RE, text) and not digest:
@@ -303,13 +417,39 @@ def _keyword_hits(text: str) -> int:
     return sum(1 for pattern in _KEYWORD_RE if pattern.search(text))
 
 
+def is_non_job_noise(sender: str | None, subject: str | None, body: str | None) -> bool:
+    """True for obvious non-job mail.
+
+    Marketing, newsletters, account or security notices, billing statements,
+    and job-alert digests. An explicit lifecycle email, an ATS interview
+    invite or reminder, and a meeting invite tied to an interview are not noise.
+    Ambiguous mail is not noise: the caller leaves it for review.
+    """
+    text = combined_text(subject, body)
+    if infer_stage_from_text(text):
+        return False
+    if is_account_security(text) or is_billing_statement(text):
+        return True
+    if is_digest_or_newsletter(text):
+        return True
+    if ats_interview_correspondence(sender, text):
+        return False
+    if is_alert_board_sender(sender):
+        return True
+    return False
+
+
 def judge_email(sender: str | None, subject: str | None, body: str | None) -> SignalJudgment:
     text = combined_text(subject, body)
     stage = infer_stage_from_text(text)
     if stage:
         return SignalJudgment("application", stage)
+    if is_account_security(text) or is_billing_statement(text):
+        return SignalJudgment("skip")
     if is_digest_or_newsletter(text):
         return SignalJudgment("skip")
+    if ats_interview_correspondence(sender, text):
+        return SignalJudgment("application", "interview")
     if is_job_board_sender(sender):
         # Alerts from Indeed/LinkedIn/ATS domains need explicit lifecycle wording.
         logger.debug("job board email from %s without application wording", _sender_domain(sender))
@@ -382,12 +522,13 @@ def reconcile_classification(
         )
 
     if judgment.disposition == "skip" and result.is_application:
+        # High enough that the row is Not relevant, not Needs review.
         return EmailClassification(
             is_application=False,
             company=company,
             position=position,
             stage=None,
-            confidence="low",
+            confidence="medium",
         )
 
     if (

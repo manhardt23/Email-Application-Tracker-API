@@ -143,6 +143,14 @@ export type ApplicationUpdate = {
 
 // --- Emails ---
 
+export type ReviewCandidate = {
+  kind: "application" | "suggestion";
+  id: number;
+  company: string;
+  title: string;
+  applied_date: string | null;
+};
+
 export type EmailRow = {
   id: number;
   message_id: string | null;
@@ -161,6 +169,7 @@ export type EmailRow = {
   review_candidates?: {
     application_ids: number[];
     suggestion_ids: number[];
+    candidates?: ReviewCandidate[];
   } | null;
 };
 
@@ -185,7 +194,8 @@ export type PromoteResponse = {
 };
 
 export type LinkEmailRequest = {
-  application_id: number;
+  application_id?: number;
+  suggestion_id?: number;
 };
 
 // --- Jobs / stats ---
