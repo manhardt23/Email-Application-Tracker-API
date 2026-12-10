@@ -5,10 +5,11 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, model_validator
 from sqlalchemy.orm import Session, contains_eager, joinedload, object_session
+from sqlalchemy.orm.attributes import set_committed_value
 from starlette.requests import Request
 
 from app.auth.dependencies import AdminUser, CurrentUser, ReaderUser, get_db
-from app.db.models import Application, Email, EmailAnalysis, JobSuggestion
+from app.db.models import Application, Email, EmailAnalysis, JobEvent, JobSuggestion
 from app.db.repositories.analysis_repo import AnalysisRepository
 from app.db.repositories.application_repo import ApplicationRepository
 from app.db.repositories.company_repo import CompanyRepository
@@ -19,9 +20,10 @@ from app.middleware.rate_limit import EXPENSIVE_LIMIT, limiter
 from app.services.application_matcher import (
     UNKNOWN_COMPANY,
     UNKNOWN_POSITION,
+    application_for_suggestion,
     apply_link_review,
     link_application_email,
-    match_or_create_application,
+    title_is_missing,
 )
 from app.services.email_list import classification_clause, parse_classification, search_clause
 
@@ -312,10 +314,10 @@ def list_emails(
 @router.get("/review-count")
 @limiter.limit(EXPENSIVE_LIMIT)
 def review_queue_count(request: Request, db: DbDep, _user: ReaderUser):
-    """How many unlinked stored emails are waiting for review.
+    """How many stored emails are waiting for review.
 
     Same rows as the review page (``classification=Needs review``).
-    A linked email is not counted.
+    A linked email is not counted unless it still has review choices.
     """
     total = (
         db.query(EmailAnalysis)
@@ -469,6 +471,30 @@ def promote_email_to_application(
     }
 
 
+def _drop_empty_pending(db: Session, application: Application) -> None:
+    """Remove a placeholder left behind after the email moves to a real job.
+
+    A pending-title row with no emails and no scheduled events is the
+    duplicate created while the title was still unknown. A row that still
+    has mail or a calendar event stays.
+    """
+    if not title_is_missing(application.position):
+        return
+    db.flush()
+    still_linked = (
+        db.query(EmailAnalysis).filter(EmailAnalysis.application_id == application.id).count()
+    )
+    if still_linked:
+        return
+    has_events = db.query(JobEvent).filter(JobEvent.application_id == application.id).count()
+    if has_events:
+        return
+    set_committed_value(application, "analyses", [])
+    set_committed_value(application, "events", [])
+    db.delete(application)
+    db.flush()
+
+
 @router.post("/{email_id}/link")
 def link_email_to_application(
     email_id: int,
@@ -481,6 +507,8 @@ def link_email_to_application(
     Unlike ``promote``, this does not touch ``is_application``, ``detected_*``,
     or the application's ``stage``. A suggestion id finds or creates the
     application for that company and title, then links the email to it.
+    If the email is already on a pending-title row for that employer, the
+    row is renamed instead of inserting a second application.
     """
     email = (
         db.query(Email)
@@ -491,21 +519,25 @@ def link_email_to_application(
     if email is None:
         raise HTTPException(status_code=404, detail="Email not found")
 
+    app_repo = ApplicationRepository(db)
+    previous = None
+    if email.analysis is not None and email.analysis.application_id is not None:
+        previous = app_repo.get_by_id(email.analysis.application_id)
+
     if body.suggestion_id is not None:
         suggestion = (
             db.query(JobSuggestion).filter(JobSuggestion.id == body.suggestion_id).first()
         )
         if suggestion is None:
             raise HTTPException(status_code=404, detail="Suggestion not found")
-        application, _created = match_or_create_application(
+        application = application_for_suggestion(
             CompanyRepository(db),
-            ApplicationRepository(db),
-            suggestion.company_name,
-            suggestion.title,
-            company_only=False,
+            app_repo,
+            suggestion,
+            previous,
         )
     else:
-        application = ApplicationRepository(db).get_by_id(body.application_id)
+        application = app_repo.get_by_id(body.application_id)
         if application is None:
             raise HTTPException(status_code=404, detail="Application not found")
 
@@ -524,6 +556,8 @@ def link_email_to_application(
     analysis_repo.link_to_application(analysis, application.id)
     analysis.needs_review = False
     analysis.review_candidates = None
+    if previous is not None and previous.id != application.id:
+        _drop_empty_pending(db, previous)
     db.commit()
     db.refresh(email)
     return flatten_email(email)
