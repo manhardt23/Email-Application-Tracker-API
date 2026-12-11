@@ -17,7 +17,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.db.ensure_schema import apply_review_candidates
 from app.db.models import Application, Base, Company, Email, EmailAnalysis, JobSuggestion
-from app.db.repositories.application_repo import ApplicationRepository
+from app.db.repositories.application_repo import ApplicationRepository, as_naive_utc
 from app.db.repositories.company_repo import CompanyRepository
 from app.services.application_matcher import (
     PENDING_POSITION,
@@ -347,6 +347,98 @@ def test_later_email_fills_the_one_pending_title(client, db):
     db.expire_all()
     assert db.query(Application).count() == 1
     assert db.query(Application).one().position == "Data Scientist"
+
+
+def test_filling_a_pending_title_does_not_hide_a_later_rejection(client, db):
+    """Renaming Pending title must not stamp last_updated to wall-clock now.
+
+    The column onupdate does that whenever position changes and last_updated
+    is left out of the UPDATE. A rejection that arrived before the check then
+    looks older than the stamp, and the job stays applied.
+    """
+    first = _email(
+        db,
+        company="Acme",
+        position="",
+        message_id="p60-clock-blank",
+        uid="6410",
+        received=datetime(2026, 1, 1, tzinfo=UTC),
+        body="Thank you for applying. We received your application.",
+    )
+    created = _promote(client, first)
+    assert created.json()["position"] == PENDING_POSITION
+    named = _email(
+        db,
+        company="Acme",
+        position="Data Scientist",
+        message_id="p60-clock-title",
+        uid="6411",
+        received=datetime(2026, 2, 1, tzinfo=UTC),
+        body="Thank you for applying. We received your application.",
+    )
+    filled = _promote(client, named)
+    assert filled.status_code == 200
+    assert filled.json()["created"] is False
+    assert filled.json()["stage"] == "applied"
+    db.expire_all()
+    stored = db.get(Application, created.json()["application_id"])
+    assert stored.position == "Data Scientist"
+    assert as_naive_utc(stored.last_updated) == datetime(2026, 1, 1)
+
+    rejection = _email(
+        db,
+        company="Acme",
+        position="Data Scientist",
+        message_id="p60-clock-reject",
+        uid="6412",
+        received=datetime(2026, 3, 15, tzinfo=UTC),
+        body=(
+            "We regret to inform you that we will not be moving forward "
+            "with your application."
+        ),
+    )
+    rejected = _promote(client, rejection)
+    assert rejected.status_code == 200
+    assert rejected.json()["stage"] == "rejected"
+    db.expire_all()
+    stored = db.get(Application, stored.id)
+    assert stored.stage == "rejected"
+
+
+def test_worker_title_fill_without_a_stage_still_accepts_a_rejection(db):
+    company = _company(db, "Acme")
+    pending = _application(
+        db,
+        company,
+        PENDING_POSITION,
+        applied_date=datetime(2026, 1, 1),
+        last_updated=datetime(2026, 1, 1),
+    )
+    db.commit()
+    repo = ApplicationRepository(db)
+    result = link_application_email(
+        CompanyRepository(db),
+        repo,
+        "Acme",
+        "Data Scientist",
+        stage=None,
+        received=datetime(2026, 2, 1),
+    )
+    assert result.application.id == pending.id
+    repo.update_stage(result.application, None, datetime(2026, 2, 1))
+    db.commit()
+    db.expire_all()
+    stored = db.get(Application, pending.id)
+    assert stored.position == "Data Scientist"
+    assert stored.stage == "applied"
+    assert as_naive_utc(stored.last_updated) == datetime(2026, 1, 1)
+
+    repo.update_stage(stored, "rejected", datetime(2026, 3, 15))
+    db.commit()
+    db.expire_all()
+    stored = db.get(Application, pending.id)
+    assert stored.stage == "rejected"
+    assert as_naive_utc(stored.last_updated) == datetime(2026, 3, 15)
 
 
 def test_finder_apply_url_is_reused_instead_of_a_second_row(client, db):
