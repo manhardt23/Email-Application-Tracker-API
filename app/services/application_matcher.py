@@ -132,6 +132,7 @@ def link_application_email(
             apps,
             creating=creating,
             received=received,
+            stage=stage,
         )
     return _link_missing_title(
         company_repo,
@@ -184,9 +185,13 @@ def _known_title(application: Application) -> bool:
     return not title_is_missing(application.position)
 
 
-def _open_in_window(application: Application, received: datetime | None) -> bool:
+def _is_rejected(application: Application) -> bool:
     stage = canonicalize_stage(application.stage) or (application.stage or "")
-    if str(stage).lower() == "rejected":
+    return str(stage).lower() == "rejected"
+
+
+def _open_in_window(application: Application, received: datetime | None) -> bool:
+    if _is_rejected(application):
         return False
     moment = received or datetime.now()
     cutoff = as_naive_utc(moment) - timedelta(days=OPEN_WINDOW_DAYS)
@@ -268,6 +273,7 @@ def _link_known_title(
     *,
     creating: bool,
     received: datetime | None,
+    stage: str | None,
 ) -> LinkResult:
     target = normalize_title(position_name)
     strict = [row for row in apps if _known_title(row) and normalize_title(row.position) == target]
@@ -288,6 +294,11 @@ def _link_known_title(
         return LinkResult(needs_review=True, application_ids=_ids(loose))
 
     pending = [row for row in apps if title_is_missing(row.position)]
+    # A rejected blank stays rejected: a newer confirmation, interview, or
+    # offer cannot move that stage. Filling the blank would store the new
+    # role as a rejection. Another rejection may still supply the title.
+    if canonicalize_stage(stage) != "rejected":
+        pending = [row for row in pending if not _is_rejected(row)]
     if len(pending) == 1:
         # A later email, or the first one that names the role, fills the blank.
         pending[0].position = position_name
