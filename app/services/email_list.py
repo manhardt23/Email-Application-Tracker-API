@@ -1,16 +1,21 @@
 """Server-side filters for the emails list.
 
-Labels match the emails page. Needs review is every unlinked stored row
-with ``needs_review``, not the page the client already loaded. A row
-already linked to an application stays out of that queue. All (no label)
-is unfiltered, so that linked email still appears there.
+Labels match the emails page. Needs review is every stored row with
+``needs_review`` that is still unmatched: unlinked, or linked to an
+application whose title is missing and whose ``review_candidates`` list
+at least one application or suggestion id. A row linked to a titled
+application stays out of that queue. All (no label) is unfiltered.
 """
 
 from __future__ import annotations
 
-from sqlalchemy import and_, case, func, or_
+from sqlalchemy import and_, case, exists, func, or_, select
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.sql.elements import ColumnElement
+from sqlalchemy.types import Boolean
 
-from app.db.models import Email, EmailAnalysis
+from app.db.models import Application, Email, EmailAnalysis
+from app.services.application_matcher import title_missing_clause
 
 LABELS = (
     "Interview invite",
@@ -95,14 +100,102 @@ def _stage_expr():
     )
 
 
+class ReviewCandidatesHaveIds(ColumnElement):
+    """True when the JSON text lists at least one application or suggestion id.
+
+    Empty objects, empty arrays, and invalid text are false. Presence of the
+    column is not enough: a titled application can still have this text set.
+    """
+
+    inherit_cache = True
+    type = Boolean()
+
+    def __init__(self, column):
+        super().__init__()
+        self.column = column
+
+
+def _id_count_sqlite(column_sql: str, key: str) -> str:
+    path = f"'$.{key}'"
+    return (
+        "CASE WHEN json_valid("
+        + column_sql
+        + ") AND json_type("
+        + column_sql
+        + ", "
+        + path
+        + ") = 'array' THEN coalesce(json_array_length(json_extract("
+        + column_sql
+        + ", "
+        + path
+        + ")), 0) ELSE 0 END"
+    )
+
+
+def _id_count_postgres(column_sql: str, key: str) -> str:
+    extracted = f"({column_sql}::json -> '{key}')"
+    # The cast sits in THEN. CASE does not evaluate that branch unless
+    # pg_input_is_valid is true, so invalid text does not abort the query.
+    return (
+        "CASE WHEN pg_input_is_valid("
+        + column_sql
+        + ", 'json') THEN CASE WHEN json_typeof("
+        + extracted
+        + ") = 'array' THEN coalesce(json_array_length("
+        + extracted
+        + "), 0) ELSE 0 END ELSE 0 END"
+    )
+
+
+@compiles(ReviewCandidatesHaveIds, "sqlite")
+def _sqlite_review_ids(element, compiler, **kw):
+    column_sql = compiler.process(element.column, **kw)
+    return (
+        "("
+        + _id_count_sqlite(column_sql, "application_ids")
+        + " + "
+        + _id_count_sqlite(column_sql, "suggestion_ids")
+        + ") > 0"
+    )
+
+
+@compiles(ReviewCandidatesHaveIds, "postgresql")
+def _postgres_review_ids(element, compiler, **kw):
+    column_sql = compiler.process(element.column, **kw)
+    return (
+        "("
+        + _id_count_postgres(column_sql, "application_ids")
+        + " + "
+        + _id_count_postgres(column_sql, "suggestion_ids")
+        + ") > 0"
+    )
+
+
 def classification_clause(label: str):
     stage = _stage_expr()
     not_review = EmailAnalysis.needs_review.is_(False)
     is_app = EmailAnalysis.is_application.is_(True)
     if label == "Needs review":
+        # A title-less confirmation can be linked to a pending row and still
+        # carry the choices a person has to make. Include that row only when
+        # the linked title is missing and review_candidates lists at least
+        # one id. A titled application stays off Review even when that
+        # column is present.
+        pending_with_choices = and_(
+            exists(
+                select(Application.id).where(
+                    Application.id == EmailAnalysis.application_id,
+                    title_missing_clause(Application.position),
+                )
+            ),
+            ReviewCandidatesHaveIds(EmailAnalysis.review_candidates),
+        )
         return and_(
             EmailAnalysis.needs_review.is_(True),
-            EmailAnalysis.application_id.is_(None),
+            or_(
+                EmailAnalysis.application_id.is_(None),
+                pending_with_choices,
+            ),
         )
     if label == "Not relevant":
         return and_(not_review, EmailAnalysis.is_application.is_(False))

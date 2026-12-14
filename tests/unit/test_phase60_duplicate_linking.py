@@ -321,6 +321,74 @@ def test_one_suggestion_fills_a_pending_title_and_several_stay_blank(client, db)
     pending = db.query(Application).filter(Application.position == PENDING_POSITION).one()
     assert pending.position == PENDING_POSITION
 
+    queued = client.get("/api/v1/emails", params={"classification": "Needs review"})
+    assert queued.status_code == 200
+    assert [item["id"] for item in queued.json()["items"]] == [ambiguous.id]
+    suggestion_ids = queued.json()["items"][0]["review_candidates"]["suggestion_ids"]
+    chosen = suggestion_ids[0]
+    linked = client.post(
+        f"/api/v1/emails/{ambiguous.id}/link",
+        json={"suggestion_id": chosen},
+    )
+    assert linked.status_code == 200
+    assert linked.json()["needs_review"] is False
+    assert linked.json()["application_id"] == pending.id
+    db.expire_all()
+    stored = db.get(Application, pending.id)
+    assert stored is not None
+    assert stored.position != PENDING_POSITION
+    assert stored.notes
+    assert db.query(Application).filter(Application.position == PENDING_POSITION).count() == 0
+
+
+def test_choosing_an_existing_title_drops_the_pending_placeholder(client, db):
+    company = _company(db, "Beta")
+    existing = _application(
+        db,
+        company,
+        "Data Scientist",
+        applied_date=datetime(2020, 1, 1),
+        last_updated=datetime(2020, 1, 1),
+    )
+    suggestion = JobSuggestion(
+        title="Data Scientist",
+        company_name="Beta",
+        requirements_summary="SQL",
+        apply_url="https://beta.example/data",
+    )
+    other = JobSuggestion(
+        title="Product Manager",
+        company_name="Beta",
+        requirements_summary="Roadmaps",
+        apply_url="https://beta.example/pm",
+    )
+    db.add_all([suggestion, other])
+    db.commit()
+    email = _email(
+        db,
+        company="Beta",
+        position="",
+        message_id="p60-existing-title",
+        uid="6303",
+        body="Thank you for applying. We received your application.",
+    )
+    waiting = _promote(client, email)
+    assert waiting.json()["created"] is True
+    assert waiting.json()["position"] == PENDING_POSITION
+    pending_id = waiting.json()["application_id"]
+    assert pending_id != existing.id
+    linked = client.post(
+        f"/api/v1/emails/{email.id}/link",
+        json={"suggestion_id": suggestion.id},
+    )
+    assert linked.status_code == 200
+    assert linked.json()["application_id"] == existing.id
+    assert linked.json()["needs_review"] is False
+    db.expire_all()
+    assert db.get(Application, pending_id) is None
+    assert db.query(Application).count() == 1
+    assert db.get(EmailAnalysis, db.query(EmailAnalysis).one().id).application_id == existing.id
+
 
 def test_later_email_fills_the_one_pending_title(client, db):
     first = _email(
@@ -645,6 +713,79 @@ def test_open_blank_is_not_filled_beside_a_rejected_blank(client, db):
     assert stored_open.stage == "applied"
 
 
+def test_suggestion_rename_does_not_bump_last_updated_or_freeze_stage(client, db):
+    """Choosing a suggestion renames Pending title and may write notes.
+
+    Both assignments leave last_updated out of the UPDATE unless it is
+    flagged. onupdate would then stamp wall-clock now, and a rejection
+    already in the inbox looks older than that stamp, so the stage stays
+    applied.
+    """
+    data_scientist = JobSuggestion(
+        title="Data Scientist",
+        company_name="Gamma",
+        requirements_summary="SQL",
+        apply_url="https://gamma.example/data",
+    )
+    product = JobSuggestion(
+        title="Product Manager",
+        company_name="Gamma",
+        requirements_summary="Roadmaps",
+        apply_url="https://gamma.example/pm",
+    )
+    db.add_all([data_scientist, product])
+    db.commit()
+    email = _email(
+        db,
+        company="Gamma",
+        position="",
+        message_id="p60-suggest-clock",
+        uid="6430",
+        received=datetime(2026, 1, 1, tzinfo=UTC),
+        body="Thank you for applying. We received your application.",
+    )
+    waiting = _promote(client, email)
+    assert waiting.status_code == 200
+    assert waiting.json()["created"] is True
+    assert waiting.json()["position"] == PENDING_POSITION
+    assert waiting.json()["needs_review"] is True
+    assert data_scientist.id in waiting.json()["review_candidates"]["suggestion_ids"]
+    application_id = waiting.json()["application_id"]
+
+    linked = client.post(
+        f"/api/v1/emails/{email.id}/link",
+        json={"suggestion_id": data_scientist.id},
+    )
+    assert linked.status_code == 200
+    assert linked.json()["needs_review"] is False
+    assert linked.json()["application_id"] == application_id
+    db.expire_all()
+    stored = db.get(Application, application_id)
+    assert stored.position == "Data Scientist"
+    assert "https://gamma.example/data" in (stored.notes or "")
+    assert stored.stage == "applied"
+    assert as_naive_utc(stored.last_updated) == datetime(2026, 1, 1)
+
+    rejection = _email(
+        db,
+        company="Gamma",
+        position="Data Scientist",
+        message_id="p60-suggest-reject",
+        uid="6431",
+        received=datetime(2026, 3, 15, tzinfo=UTC),
+        body=(
+            "We regret to inform you that we will not be moving forward "
+            "with your application."
+        ),
+    )
+    rejected = _promote(client, rejection)
+    assert rejected.status_code == 200
+    assert rejected.json()["stage"] == "rejected"
+    assert rejected.json()["application_id"] == application_id
+    db.expire_all()
+    stored = db.get(Application, application_id)
+    assert stored.stage == "rejected"
+    assert as_naive_utc(stored.last_updated) == datetime(2026, 3, 15)
 
 
 def test_finder_apply_url_is_reused_instead_of_a_second_row(client, db):

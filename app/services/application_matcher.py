@@ -17,7 +17,12 @@ import json
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
+from sqlalchemy import event
+from sqlalchemy.engine import Engine
+from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm.attributes import flag_modified
+from sqlalchemy.sql.elements import ColumnElement
+from sqlalchemy.types import Boolean
 
 from app.db.models import Application, Company, JobSuggestion
 from app.db.repositories.application_repo import ApplicationRepository, as_naive_utc
@@ -79,6 +84,49 @@ def apply_link_review(analysis, result: LinkResult) -> None:
     """Store the review flag and, when there are choices, their ids."""
     analysis.needs_review = result.needs_review
     analysis.review_candidates = result.candidates_json() if result.needs_review else None
+
+
+def application_for_suggestion(
+    company_repo: CompanyRepository,
+    app_repo: ApplicationRepository,
+    suggestion: JobSuggestion,
+    current: Application | None,
+) -> Application:
+    """The application a review suggestion should attach to.
+
+    A pending-title row already stored for this employer is renamed when no
+    saved row has this title. Choosing the suggestion then does not insert
+    a second job next to the placeholder.
+    """
+    company_name = suggestion.company_name or ""
+    title = (suggestion.title or "").strip()
+    if (
+        current is not None
+        and title_is_missing(current.position)
+        and normalize_company(_company_name(current)) == normalize_company(company_name)
+        and title
+        and not title_is_missing(title)
+    ):
+        existing = _find_link_target(app_repo, company_name, title, company_only=False)
+        if existing is not None and existing.id != current.id:
+            return existing
+        if existing is None:
+            current.position = title
+            if not (current.notes or "").strip() and (suggestion.apply_url or "").strip():
+                current.notes = _notes_for_suggestion(suggestion)
+            # last_updated has onupdate=now(). Leaving it out of this UPDATE stamps
+            # wall-clock now, and a rejection already in the inbox is then older
+            # than that stamp, so the stage stays applied.
+            flag_modified(current, "last_updated")
+            return current
+    application, _created = match_or_create_application(
+        company_repo,
+        app_repo,
+        company_name,
+        title or UNKNOWN_POSITION,
+        company_only=False,
+    )
+    return application
 
 
 def match_or_create_application(
@@ -150,6 +198,65 @@ def title_is_missing(value: str | None) -> bool:
     if text in {UNKNOWN_POSITION, PENDING_POSITION}:
         return True
     return normalize_title(text) in _MISSING_TITLES
+
+
+def _sqlite_title_is_missing(value) -> int:
+    """SQLite ``title_is_missing(position)``. Same rule as the Python helper."""
+    if isinstance(value, bytes):
+        value = value.decode()
+    elif value is not None and not isinstance(value, str):
+        value = str(value)
+    return 1 if title_is_missing(value) else 0
+
+
+@event.listens_for(Engine, "connect")
+def _register_sqlite_title_is_missing(dbapi_connection, _connection_record) -> None:
+    """Expose ``title_is_missing`` on SQLite connections used by the review filter."""
+    if not type(dbapi_connection).__module__.startswith("sqlite3"):
+        return
+    register = getattr(dbapi_connection, "create_function", None)
+    if register is None:
+        return
+    register("title_is_missing", 1, _sqlite_title_is_missing)
+
+
+class TitleIsMissing(ColumnElement):
+    """SQL ``title_is_missing`` for a position column.
+
+    SQLite calls the registered Python function. Postgres folds case and
+    punctuation with ``regexp_replace``, which matches ``normalize_label``.
+    Title abbreviations do not fold into the missing-title keys.
+    """
+
+    inherit_cache = True
+    type = Boolean()
+
+    def __init__(self, column):
+        super().__init__()
+        self.column = column
+
+
+@compiles(TitleIsMissing, "sqlite")
+def _compile_sqlite_title_is_missing(element, compiler, **kw):
+    column_sql = compiler.process(element.column, **kw)
+    return f"title_is_missing({column_sql}) = 1"
+
+
+@compiles(TitleIsMissing, "postgresql")
+def _compile_postgres_title_is_missing(element, compiler, **kw):
+    column_sql = compiler.process(element.column, **kw)
+    folded = (
+        "btrim(regexp_replace(lower(coalesce("
+        + column_sql
+        + ", '')), '[^a-z0-9]+', ' ', 'g'))"
+    )
+    keys = ", ".join("'" + key.replace("'", "''") + "'" for key in sorted(_MISSING_TITLES))
+    return f"{folded} IN ({keys})"
+
+
+def title_missing_clause(position):
+    """SQL form of ``title_is_missing`` for a stored position column."""
+    return TitleIsMissing(position)
 
 
 def _can_create(stage: str | None) -> bool:
