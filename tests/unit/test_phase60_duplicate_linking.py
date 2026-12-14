@@ -21,6 +21,7 @@ from app.db.repositories.application_repo import ApplicationRepository, as_naive
 from app.db.repositories.company_repo import CompanyRepository
 from app.services.application_matcher import (
     PENDING_POSITION,
+    UNKNOWN_POSITION,
     link_application_email,
 )
 from app.services.email_service import EmailData
@@ -439,6 +440,211 @@ def test_worker_title_fill_without_a_stage_still_accepts_a_rejection(db):
     stored = db.get(Application, pending.id)
     assert stored.stage == "rejected"
     assert as_naive_utc(stored.last_updated) == datetime(2026, 3, 15)
+
+
+def test_rejected_pending_title_does_not_swallow_a_new_confirmation(client, db):
+    """A titled confirmation after a rejected blank is a new application.
+
+    The blank stays rejected, and a newer confirmation cannot move that
+    stage, so renaming it would store the new role as a rejection.
+    """
+    company = _company(db, "Acme")
+    pending = _application(
+        db,
+        company,
+        PENDING_POSITION,
+        stage="rejected",
+        applied_date=datetime(2026, 1, 1),
+        last_updated=datetime(2026, 1, 2),
+    )
+    db.commit()
+    email = _email(
+        db,
+        company="Acme",
+        position="Data Scientist",
+        message_id="p60-rejected-pending-new",
+        uid="6420",
+        received=datetime(2026, 6, 1, tzinfo=UTC),
+        body="Thank you for applying. We received your application.",
+    )
+    created = _promote(client, email)
+    assert created.status_code == 200
+    body = created.json()
+    assert body["created"] is True
+    assert body["application_id"] != pending.id
+    assert body["position"] == "Data Scientist"
+    assert body["stage"] == "applied"
+    assert body["needs_review"] is False
+    db.expire_all()
+    assert db.query(Application).count() == 2
+    stored_pending = db.get(Application, pending.id)
+    assert stored_pending.position == PENDING_POSITION
+    assert stored_pending.stage == "rejected"
+    new = db.get(Application, body["application_id"])
+    assert new.position == "Data Scientist"
+    assert new.stage == "applied"
+
+
+def test_interview_does_not_rename_a_rejected_pending_title(client, db):
+    company = _company(db, "Acme")
+    pending = _application(
+        db,
+        company,
+        PENDING_POSITION,
+        stage="rejected",
+        applied_date=datetime(2026, 1, 1),
+        last_updated=datetime(2026, 1, 2),
+    )
+    db.commit()
+    email = _email(
+        db,
+        company="Acme",
+        position="Data Scientist",
+        stage="interview",
+        message_id="p60-rejected-pending-interview",
+        uid="6421",
+        received=datetime(2026, 6, 2, tzinfo=UTC),
+        body="We would like to schedule an interview.",
+    )
+    waiting = _promote(client, email)
+    assert waiting.status_code == 200
+    body = waiting.json()
+    assert body["created"] is False
+    assert body["application_id"] is None
+    assert body["needs_review"] is True
+    db.expire_all()
+    assert db.query(Application).count() == 1
+    stored = db.get(Application, pending.id)
+    assert stored.position == PENDING_POSITION
+    assert stored.stage == "rejected"
+
+
+def test_further_rejection_does_not_rename_a_rejected_pending_title(client, db):
+    """Another rejection leaves an already-rejected Pending title unchanged.
+
+    The email goes to review. A blank that is not yet rejected can still
+    take the title from a rejection.
+    """
+    company = _company(db, "Acme")
+    pending = _application(
+        db,
+        company,
+        PENDING_POSITION,
+        stage="rejected",
+        applied_date=datetime(2026, 1, 1),
+        last_updated=datetime(2026, 1, 2),
+    )
+    db.commit()
+    email = _email(
+        db,
+        company="Acme",
+        position="Data Scientist",
+        stage="rejected",
+        message_id="p60-rejected-pending-name",
+        uid="6422",
+        received=datetime(2026, 6, 3, tzinfo=UTC),
+        body="We will not be moving forward with your application.",
+    )
+    waiting = _promote(client, email)
+    assert waiting.status_code == 200
+    body = waiting.json()
+    assert body["created"] is False
+    assert body["application_id"] is None
+    assert body["needs_review"] is True
+    assert body["review_candidates"]["application_ids"] == [pending.id]
+    db.expire_all()
+    assert db.query(Application).count() == 1
+    stored = db.get(Application, pending.id)
+    assert stored.position == PENDING_POSITION
+    assert stored.stage == "rejected"
+
+
+def test_rejection_can_still_name_a_blank_that_is_not_rejected(client, db):
+    company = _company(db, "Acme")
+    pending = _application(
+        db,
+        company,
+        PENDING_POSITION,
+        stage="applied",
+        applied_date=datetime(2026, 1, 1),
+        last_updated=datetime(2026, 1, 2),
+    )
+    db.commit()
+    email = _email(
+        db,
+        company="Acme",
+        position="Data Scientist",
+        stage="rejected",
+        message_id="p60-open-pending-reject",
+        uid="6423",
+        received=datetime(2026, 6, 3, tzinfo=UTC),
+        body="We will not be moving forward with your application.",
+    )
+    named = _promote(client, email)
+    assert named.status_code == 200
+    body = named.json()
+    assert body["created"] is False
+    assert body["application_id"] == pending.id
+    assert body["needs_review"] is False
+    assert body["position"] == "Data Scientist"
+    assert body["stage"] == "rejected"
+    db.expire_all()
+    assert db.query(Application).count() == 1
+    stored = db.get(Application, pending.id)
+    assert stored.position == "Data Scientist"
+    assert stored.stage == "rejected"
+
+
+def test_open_blank_is_not_filled_beside_a_rejected_blank(client, db):
+    """A rejected blank plus an open blank is a review, not an auto-fill.
+
+    Counting only after the rejected row is dropped would leave the open
+    blank alone and rename it.
+    """
+    company = _company(db, "Acme")
+    rejected = _application(
+        db,
+        company,
+        PENDING_POSITION,
+        stage="rejected",
+        applied_date=datetime(2026, 1, 1),
+        last_updated=datetime(2026, 1, 2),
+    )
+    open_blank = _application(
+        db,
+        company,
+        UNKNOWN_POSITION,
+        stage="applied",
+        applied_date=datetime(2026, 5, 1),
+        last_updated=datetime(2026, 5, 2),
+    )
+    db.commit()
+    email = _email(
+        db,
+        company="Acme",
+        position="Data Scientist",
+        message_id="p60-mixed-blanks",
+        uid="6424",
+        received=datetime(2026, 6, 4, tzinfo=UTC),
+        body="Thank you for applying. We received your application.",
+    )
+    waiting = _promote(client, email)
+    assert waiting.status_code == 200
+    body = waiting.json()
+    assert body["created"] is False
+    assert body["application_id"] is None
+    assert body["needs_review"] is True
+    assert set(body["review_candidates"]["application_ids"]) == {rejected.id, open_blank.id}
+    db.expire_all()
+    assert db.query(Application).count() == 2
+    stored_rejected = db.get(Application, rejected.id)
+    assert stored_rejected.position == PENDING_POSITION
+    assert stored_rejected.stage == "rejected"
+    stored_open = db.get(Application, open_blank.id)
+    assert stored_open.position == UNKNOWN_POSITION
+    assert stored_open.stage == "applied"
+
+
 
 
 def test_finder_apply_url_is_reused_instead_of_a_second_row(client, db):

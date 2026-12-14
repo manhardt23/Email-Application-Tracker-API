@@ -186,9 +186,13 @@ def _known_title(application: Application) -> bool:
     return not title_is_missing(application.position)
 
 
-def _open_in_window(application: Application, received: datetime | None) -> bool:
+def _is_rejected(application: Application) -> bool:
     stage = canonicalize_stage(application.stage) or (application.stage or "")
-    if str(stage).lower() == "rejected":
+    return str(stage).lower() == "rejected"
+
+
+def _open_in_window(application: Application, received: datetime | None) -> bool:
+    if _is_rejected(application):
         return False
     moment = received or datetime.now()
     cutoff = as_naive_utc(moment) - timedelta(days=OPEN_WINDOW_DAYS)
@@ -289,17 +293,25 @@ def _link_known_title(
     if len(loose) > 1:
         return LinkResult(needs_review=True, application_ids=_ids(loose))
 
-    pending = [row for row in apps if title_is_missing(row.position)]
-    if len(pending) == 1:
+    missing = [row for row in apps if title_is_missing(row.position)]
+    # Count blanks before dropping rejected ones. One rejected Pending title
+    # beside an open blank is ambiguous, and filling the open row would hide
+    # that choice. Every blank is a review candidate.
+    if len(missing) > 1:
+        return LinkResult(needs_review=True, application_ids=_ids(missing))
+
+    fillable = [row for row in missing if not _is_rejected(row)]
+    if len(fillable) == 1:
         # A later email, or the first one that names the role, fills the blank.
+        # A rejection may name a blank that is not yet rejected. A further
+        # rejection does not rename an already-rejected Pending title; that
+        # email goes to review and the position stays as it is.
         # last_updated has onupdate=now(). Leaving it out of this UPDATE stamps
         # wall-clock now, and a rejection already in the inbox is then older
         # than that stamp, so the stage stays applied.
-        pending[0].position = position_name
-        flag_modified(pending[0], "last_updated")
-        return LinkResult(application=pending[0], created=False, needs_review=False)
-    if len(pending) > 1:
-        return LinkResult(needs_review=True, application_ids=_ids(pending))
+        fillable[0].position = position_name
+        flag_modified(fillable[0], "last_updated")
+        return LinkResult(application=fillable[0], created=False, needs_review=False)
 
     if creating:
         application, created = _create_position(
