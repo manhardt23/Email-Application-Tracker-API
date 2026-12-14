@@ -35,6 +35,18 @@ UNKNOWN_POSITION = "Unknown Position"
 PENDING_POSITION = "Pending title"
 OPEN_WINDOW_DAYS = 60
 
+# Other stored strings that ``title_is_missing`` still treats as blank.
+# ``Pending title`` is unique per company. A rejected row keeps that name,
+# and a later title-less confirmation must insert a different blank: reusing
+# the rejected row stores the new role as a rejection.
+_OTHER_BLANK_POSITIONS = (
+    "Pending",
+    UNKNOWN_POSITION,
+    "TBD",
+    "N/A",
+    "None",
+)
+
 _MISSING_TITLES = frozenset(
     {
         "",
@@ -372,6 +384,31 @@ def _create_position(
     return app_repo.find_or_create(company.id, position_name), True
 
 
+def _create_blank_application(
+    company_repo: CompanyRepository,
+    app_repo: ApplicationRepository,
+    company_name: str,
+) -> tuple[Application | None, bool]:
+    """A non-rejected blank for a title-less confirmation.
+
+    An open ``Pending title`` is reused, including one outside the 60-day
+    window. A rejected one is left as it is. The next missing-title string
+    that this company does not already use is inserted instead. ``None``
+    means every blank string is already taken, so the caller must not link.
+    """
+    application, created = _create_position(
+        company_repo, app_repo, company_name, PENDING_POSITION
+    )
+    if not _is_rejected(application):
+        return application, created
+    company = _company_for_create(company_repo, company_name)
+    for position in _OTHER_BLANK_POSITIONS:
+        if app_repo.find_by_company_and_position(company.id, position) is not None:
+            continue
+        return app_repo.find_or_create(company.id, position), True
+    return None, False
+
+
 def _link_known_title(
     company_repo: CompanyRepository,
     app_repo: ApplicationRepository,
@@ -536,9 +573,23 @@ def _link_missing_title(
                 application.notes = _notes_for_suggestion(suggestion)
         return LinkResult(application=application, created=created, needs_review=False)
 
-    application, created = _create_position(
-        company_repo, app_repo, company_name, PENDING_POSITION
+    application, created = _create_blank_application(
+        company_repo, app_repo, company_name
     )
+    if application is None:
+        # Every blank name is already a row, and the open one is rejected.
+        # Linking would keep the new confirmation rejected.
+        application_ids = [
+            choice["application_id"] for choice in choices if choice["application_id"]
+        ]
+        suggestion_ids = [
+            choice["suggestion_id"] for choice in choices if choice["suggestion_id"]
+        ]
+        return LinkResult(
+            needs_review=True,
+            application_ids=application_ids,
+            suggestion_ids=suggestion_ids,
+        )
     if len(choices) > 1:
         application_ids = [
             choice["application_id"] for choice in choices if choice["application_id"]

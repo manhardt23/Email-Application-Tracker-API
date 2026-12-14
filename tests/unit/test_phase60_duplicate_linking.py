@@ -553,6 +553,91 @@ def test_rejected_pending_title_does_not_swallow_a_new_confirmation(client, db):
     assert new.stage == "applied"
 
 
+def test_titleless_confirmation_does_not_reuse_a_rejected_pending_title(client, db):
+    """A confirmation that still has no title must not join a rejected blank.
+
+    Pending title is unique per company, so find-or-create returns that
+    rejected row. Stage updates cannot leave rejected, and the new role
+    would be stored as a rejection. A different blank is created instead.
+    """
+    company = _company(db, "Acme")
+    pending = _application(
+        db,
+        company,
+        PENDING_POSITION,
+        stage="rejected",
+        applied_date=datetime(2026, 1, 1),
+        last_updated=datetime(2026, 1, 2),
+    )
+    db.commit()
+    email = _email(
+        db,
+        company="Acme",
+        position="",
+        message_id="p60-rejected-pending-untitled",
+        uid="6425",
+        received=datetime(2026, 6, 5, tzinfo=UTC),
+        body="Thank you for applying. We received your application.",
+    )
+    created = _promote(client, email)
+    assert created.status_code == 200
+    body = created.json()
+    assert body["created"] is True
+    assert body["application_id"] != pending.id
+    assert body["needs_review"] is False
+    assert body["position"] == "Pending"
+    assert body["stage"] == "applied"
+    db.expire_all()
+    assert db.query(Application).count() == 2
+    stored_pending = db.get(Application, pending.id)
+    assert stored_pending.position == PENDING_POSITION
+    assert stored_pending.stage == "rejected"
+    new = db.get(Application, body["application_id"])
+    assert new.position == "Pending"
+    assert new.stage == "applied"
+
+
+def test_titleless_confirmation_stays_in_review_when_every_blank_name_is_rejected(db):
+    """Do not link when a new blank cannot be inserted.
+
+    Each missing-title string is already a rejected row. Reusing any of
+    them would keep the confirmation rejected.
+    """
+    company = _company(db, "Acme")
+    for position in (
+        PENDING_POSITION,
+        "Pending",
+        UNKNOWN_POSITION,
+        "TBD",
+        "N/A",
+        "None",
+    ):
+        _application(
+            db,
+            company,
+            position,
+            stage="rejected",
+            applied_date=datetime(2026, 1, 1),
+            last_updated=datetime(2026, 1, 2),
+        )
+    db.commit()
+    result = link_application_email(
+        CompanyRepository(db),
+        ApplicationRepository(db),
+        "Acme",
+        "",
+        stage="applied",
+        received=datetime(2026, 6, 5),
+    )
+    assert result.application is None
+    assert result.created is False
+    assert result.needs_review is True
+    assert result.application_ids == []
+    db.expire_all()
+    assert db.query(Application).count() == 6
+    assert all(row.stage == "rejected" for row in db.query(Application).all())
+
+
 def test_interview_does_not_rename_a_rejected_pending_title(client, db):
     company = _company(db, "Acme")
     pending = _application(
