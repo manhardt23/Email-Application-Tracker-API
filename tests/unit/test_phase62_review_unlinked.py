@@ -1,13 +1,20 @@
 """Review queue lists and counts unmatched Needs review emails.
 
-A linked email with no remaining choices stays on the unfiltered emails
-list. A linked placeholder that still has review choices stays in the queue.
-Nothing is deleted.
+An unlinked row stays in the queue. A linked row stays in the queue only
+when that application's title is missing and review_candidates lists at
+least one application or suggestion id. A titled application stays on the
+unfiltered emails list. Nothing is deleted.
 """
 
 from datetime import UTC, datetime
 
+from sqlalchemy import literal, select
+from sqlalchemy.dialects import postgresql
+from sqlalchemy.dialects import sqlite as sqlite_dialect
+
 from app.db.models import Application, Company, Email, EmailAnalysis, JobSuggestion
+from app.services.application_matcher import title_is_missing, title_missing_clause
+from app.services.email_list import classification_clause
 
 
 def _company(session, name):
@@ -40,6 +47,7 @@ def _email(
     is_application=True,
     stage="applied",
     received=None,
+    candidates=None,
 ):
     email = Email(
         message_id=uid,
@@ -61,6 +69,7 @@ def _email(
             confidence="low" if needs_review else "high",
             needs_review=needs_review,
             application_id=application_id,
+            review_candidates=candidates,
             model_used="test",
         )
     )
@@ -145,8 +154,7 @@ def test_linked_placeholder_with_choices_stays_in_the_queue(client, db):
         stage="applied",
         received=datetime(2026, 12, 4, tzinfo=UTC),
     )
-    analysis = email.analysis
-    analysis.review_candidates = (
+    email.analysis.review_candidates = (
         '{"application_ids": [], "suggestion_ids": [' + str(suggestion.id) + "]}"
     )
     db.commit()
@@ -157,6 +165,180 @@ def test_linked_placeholder_with_choices_stays_in_the_queue(client, db):
     assert listed.json()["items"][0]["id"] == email.id
     assert listed.json()["items"][0]["application_id"] == pending.id
     assert client.get("/api/v1/emails/review-count").json() == {"count": 1}
+
+
+def test_linked_review_requires_a_missing_title_and_a_real_choice(client, db):
+    """A linked row is on Review only for a missing title that has an id.
+
+    ``review_candidates`` being present is not enough. Empty JSON and a
+    titled application stay off the list and out of the count. Unlinked
+    rows stay on Review.
+    """
+    titled = _application(db, _company(db, "Contoso Ltd"), "Operations Analyst")
+    pending_blank = _application(db, _company(db, "Northwind Traders"), "Pending title")
+    pending_empty = _application(db, _company(db, "Fabrikam Inc"), "Pending title")
+    pending_suggestion = _application(db, _company(db, "Adventure Works"), "Pending title")
+    pending_application = _application(db, _company(db, "Wide World Importers"), "Unknown Position")
+    pending_na = _application(db, _company(db, "Alpine Ski House"), "n/a")
+    pending_tbd = _application(db, _company(db, "Coho Winery"), "TBD")
+    empty_json = '{"application_ids": [], "suggestion_ids": []}'
+    rows = {
+        "unlinked-null": _email(
+            db,
+            uid="unlinked-null",
+            sender="a@northwind.example",
+            subject="Unlinked with no choices",
+            needs_review=True,
+        ),
+        "unlinked-empty": _email(
+            db,
+            uid="unlinked-empty",
+            sender="b@northwind.example",
+            subject="Unlinked with empty choices",
+            needs_review=True,
+            candidates=empty_json,
+        ),
+        "titled-ids": _email(
+            db,
+            uid="titled-ids",
+            sender="c@contoso.example",
+            subject="Titled application with choices stored",
+            needs_review=True,
+            application_id=titled.id,
+            candidates='{"application_ids": [91], "suggestion_ids": [92]}',
+        ),
+        "pending-null": _email(
+            db,
+            uid="pending-null",
+            sender="d@northwind.example",
+            subject="Pending title with nothing to pick",
+            needs_review=True,
+            application_id=pending_blank.id,
+        ),
+        "pending-empty": _email(
+            db,
+            uid="pending-empty",
+            sender="e@fabrikam.example",
+            subject="Pending title with empty arrays",
+            needs_review=True,
+            application_id=pending_empty.id,
+            candidates=empty_json,
+        ),
+        "pending-suggestion": _email(
+            db,
+            uid="pending-suggestion",
+            sender="f@adventure.example",
+            subject="Pending title with a suggestion",
+            needs_review=True,
+            application_id=pending_suggestion.id,
+            candidates='{"application_ids": [], "suggestion_ids": [7]}',
+        ),
+        "pending-application": _email(
+            db,
+            uid="pending-application",
+            sender="g@wideworld.example",
+            subject="Unknown position with an application id",
+            needs_review=True,
+            application_id=pending_application.id,
+            candidates='{"application_ids": [4], "suggestion_ids": []}',
+        ),
+        "pending-na": _email(
+            db,
+            uid="pending-na",
+            sender="h@alpine.example",
+            subject="Missing title n/a with a suggestion",
+            needs_review=True,
+            application_id=pending_na.id,
+            candidates='{"application_ids": [], "suggestion_ids": [8]}',
+        ),
+        "pending-tbd": _email(
+            db,
+            uid="pending-tbd",
+            sender="i@coho.example",
+            subject="TBD with empty choices",
+            needs_review=True,
+            application_id=pending_tbd.id,
+            candidates=empty_json,
+        ),
+        "pending-invalid": _email(
+            db,
+            uid="pending-invalid",
+            sender="j@northwind.example",
+            subject="Pending title with invalid choices",
+            needs_review=True,
+            application_id=_application(db, _company(db, "Datum Corp"), "Pending title").id,
+            candidates="not json",
+        ),
+    }
+    db.commit()
+    on_review = {
+        rows["unlinked-null"].id,
+        rows["unlinked-empty"].id,
+        rows["pending-suggestion"].id,
+        rows["pending-application"].id,
+        rows["pending-na"].id,
+    }
+
+    listed = client.get("/api/v1/emails", params={"classification": "Needs review"})
+    assert listed.status_code == 200
+    assert listed.json()["total"] == len(on_review)
+    assert {item["id"] for item in listed.json()["items"]} == on_review
+    assert client.get("/api/v1/emails/review-count").json() == {"count": len(on_review)}
+    assert client.get("/api/v1/emails").json()["total"] == len(rows)
+
+
+def test_title_missing_clause_matches_title_is_missing(db):
+    import re
+
+    from app.services.application_matcher import _MISSING_TITLES
+
+    samples = [
+        "Pending title",
+        "pending title",
+        "PENDING TITLE",
+        "Pending  title",
+        "Pending-title",
+        "Unknown Position",
+        "unknown",
+        "TBD",
+        "T.B.D.",
+        "N/A",
+        "n/a",
+        "None",
+        "",
+        "   ",
+        "NA",
+        "none",
+        "Pending",
+        "unknown position",
+        "Operations Analyst",
+        "Data Scientist",
+        "Pending title analyst",
+        "SWE",
+        None,
+    ]
+    for sample in samples:
+        matched = db.execute(select(title_missing_clause(literal(sample)))).scalar()
+        assert bool(matched) is title_is_missing(sample), sample
+        folded = re.sub(r"[^a-z0-9]+", " ", ("" if sample is None else sample).lower()).strip()
+        assert (folded in _MISSING_TITLES) is title_is_missing(sample), sample
+
+
+def test_needs_review_sql_does_not_use_a_non_null_candidates_check():
+    clause = classification_clause("Needs review")
+    for dialect in (sqlite_dialect.dialect(), postgresql.dialect()):
+        sql = str(clause.compile(dialect=dialect)).lower()
+        assert "review_candidates is not null" not in sql
+        assert "application_ids" in sql
+        assert "suggestion_ids" in sql
+    sqlite_sql = str(clause.compile(dialect=sqlite_dialect.dialect())).lower()
+    postgres_sql = str(clause.compile(dialect=postgresql.dialect())).lower()
+    assert "title_is_missing" in sqlite_sql
+    assert "json_array_length" in sqlite_sql
+    assert "json_valid" in sqlite_sql
+    assert "regexp_replace" in postgres_sql
+    assert "json_array_length" in postgres_sql
+    assert "pg_input_is_valid" in postgres_sql
 
 
 def test_review_count_matches_unlinked_pages(client, db):

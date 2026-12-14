@@ -317,7 +317,9 @@ def review_queue_count(request: Request, db: DbDep, _user: ReaderUser):
     """How many stored emails are waiting for review.
 
     Same rows as the review page (``classification=Needs review``).
-    A linked email is not counted unless it still has review choices.
+    An unlinked row is counted. A linked row is counted only when that
+    application's title is missing and ``review_candidates`` lists at
+    least one application or suggestion id.
     """
     total = (
         db.query(EmailAnalysis)
