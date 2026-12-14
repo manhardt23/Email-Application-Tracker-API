@@ -17,6 +17,8 @@ import json
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
+from sqlalchemy.orm.attributes import flag_modified
+
 from app.db.models import Application, Company, JobSuggestion
 from app.db.repositories.application_repo import ApplicationRepository, as_naive_utc
 from app.db.repositories.company_repo import CompanyRepository
@@ -290,7 +292,11 @@ def _link_known_title(
     pending = [row for row in apps if title_is_missing(row.position)]
     if len(pending) == 1:
         # A later email, or the first one that names the role, fills the blank.
+        # last_updated has onupdate=now(). Leaving it out of this UPDATE stamps
+        # wall-clock now, and a rejection already in the inbox is then older
+        # than that stamp, so the stage stays applied.
         pending[0].position = position_name
+        flag_modified(pending[0], "last_updated")
         return LinkResult(application=pending[0], created=False, needs_review=False)
     if len(pending) > 1:
         return LinkResult(needs_review=True, application_ids=_ids(pending))
