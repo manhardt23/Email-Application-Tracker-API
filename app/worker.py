@@ -32,7 +32,7 @@ from datetime import UTC, datetime, timedelta
 from app.config import get_settings
 from app.db import models
 from app.db.database import SessionLocal, engine
-from app.db.ensure_schema import apply_imap_fetch_failures
+from app.db.ensure_schema import apply_imap_fetch_failures, apply_pending_title_duplicates
 from app.db.repositories.analysis_repo import AnalysisRepository
 from app.db.repositories.application_repo import ApplicationRepository, as_naive_utc
 from app.db.repositories.company_repo import CompanyRepository
@@ -335,6 +335,7 @@ def run(
     try:
         models.Base.metadata.create_all(bind=engine)
         apply_imap_fetch_failures(engine)
+        apply_pending_title_duplicates(engine)
     except Exception as exc:
         logger.critical("Cannot connect to database: %s", exc)
         return EXIT_CONFIG

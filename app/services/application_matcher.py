@@ -4,11 +4,15 @@ Only a confirmation (stage ``applied``) can create a row. A rejection,
 interview, assessment, offer, or anything else links to an existing
 application, or waits for review when it cannot. An unknown employer never
 creates a row. A confirmation that names the employer but not the title
-links to the one open application there from the last 60 days, creates one
-pending title when there is none, or waits for review when several are open.
+links to the one open application there from the last 60 days, creates a
+pending title when there is none, creates another when every pending title
+there is rejected, or waits for review when several are open.
 
 The job finder still calls ``match_or_create_application`` with
 ``company_only=False``. That path records the role the user asked to track.
+A title-less confirmation reuses a non-rejected Pending title even outside
+the 60-day window. When every Pending title at that company is rejected, it
+inserts another row with that same position.
 """
 
 from __future__ import annotations
@@ -34,18 +38,6 @@ UNKNOWN_COMPANY = "Unknown Company"
 UNKNOWN_POSITION = "Unknown Position"
 PENDING_POSITION = "Pending title"
 OPEN_WINDOW_DAYS = 60
-
-# Other stored strings that ``title_is_missing`` still treats as blank.
-# ``Pending title`` is unique per company. A rejected row keeps that name,
-# and a later title-less confirmation must insert a different blank: reusing
-# the rejected row stores the new role as a rejection.
-_OTHER_BLANK_POSITIONS = (
-    "Pending",
-    UNKNOWN_POSITION,
-    "TBD",
-    "N/A",
-    "None",
-)
 
 _MISSING_TITLES = frozenset(
     {
@@ -384,29 +376,43 @@ def _create_position(
     return app_repo.find_or_create(company.id, position_name), True
 
 
+def _is_pending_placeholder(position: str | None) -> bool:
+    """True for the stored blank ``Pending title``, including case and spacing."""
+    return normalize_title(position) == normalize_title(PENDING_POSITION)
+
+
+def _pending_title_rows(app_repo: ApplicationRepository, company_id: int) -> list[Application]:
+    rows = _rows(
+        app_repo.session.query(Application).filter(Application.company_id == company_id).all()
+    )
+    return [row for row in rows if _is_pending_placeholder(row.position)]
+
+
 def _create_blank_application(
     company_repo: CompanyRepository,
     app_repo: ApplicationRepository,
     company_name: str,
-) -> tuple[Application | None, bool]:
-    """A non-rejected blank for a title-less confirmation.
+) -> tuple[Application, bool]:
+    """A non-rejected Pending title for a title-less confirmation.
 
-    An open ``Pending title`` is reused, including one outside the 60-day
-    window. A rejected one is left as it is. The next missing-title string
-    that this company does not already use is inserted instead. ``None``
-    means every blank string is already taken, so the caller must not link.
+    An open Pending title is reused, including one outside the 60-day window.
+    When every Pending title at this company is rejected, another row with
+    that same position is inserted at stage applied. ``find_or_create`` is
+    not used: its lookup returns the rejected row, and stage updates cannot
+    leave rejected.
     """
-    application, created = _create_position(
-        company_repo, app_repo, company_name, PENDING_POSITION
-    )
-    if not _is_rejected(application):
-        return application, created
     company = _company_for_create(company_repo, company_name)
-    for position in _OTHER_BLANK_POSITIONS:
-        if app_repo.find_by_company_and_position(company.id, position) is not None:
-            continue
-        return app_repo.find_or_create(company.id, position), True
-    return None, False
+    open_rows = [row for row in _pending_title_rows(app_repo, company.id) if not _is_rejected(row)]
+    if open_rows:
+        return _oldest(open_rows), False
+    application = Application(
+        company_id=company.id,
+        position=PENDING_POSITION,
+        stage="applied",
+    )
+    app_repo.session.add(application)
+    app_repo.session.flush()
+    return application, True
 
 
 def _link_known_title(
@@ -573,23 +579,7 @@ def _link_missing_title(
                 application.notes = _notes_for_suggestion(suggestion)
         return LinkResult(application=application, created=created, needs_review=False)
 
-    application, created = _create_blank_application(
-        company_repo, app_repo, company_name
-    )
-    if application is None:
-        # Every blank name is already a row, and the open one is rejected.
-        # Linking would keep the new confirmation rejected.
-        application_ids = [
-            choice["application_id"] for choice in choices if choice["application_id"]
-        ]
-        suggestion_ids = [
-            choice["suggestion_id"] for choice in choices if choice["suggestion_id"]
-        ]
-        return LinkResult(
-            needs_review=True,
-            application_ids=application_ids,
-            suggestion_ids=suggestion_ids,
-        )
+    application, created = _create_blank_application(company_repo, app_repo, company_name)
     if len(choices) > 1:
         application_ids = [
             choice["application_id"] for choice in choices if choice["application_id"]
