@@ -179,6 +179,22 @@ class TestJobMailStays:
         assert infer_stage(subject, body) is None
         assert quick_filter(sender, subject, body) is False
 
+    def test_apply_now_with_only_a_resume_line_stays_not_relevant(self):
+        sender = "jobs@board.example"
+        samples = (
+            ("Software Engineer", "Apply now. Please send your resume."),
+            ("Designer", "The open position is listed below. Please send your resume."),
+        )
+        for subject, body in samples:
+            assert is_non_job_noise(sender, subject, body) is True
+            assert quick_filter(sender, subject, body) is False
+            overridden = reconcile_classification(
+                sender, subject, body, _model(True, "applied")
+            )
+            assert overridden is not None
+            assert overridden.is_application is False
+            assert overridden.confidence == "medium"
+
 
 class _Scripted:
     def __init__(self, result: EmailClassification | None) -> None:
