@@ -101,9 +101,10 @@ def build_glance(
 
     Stale means the latest of ``last_updated`` and any linked email
     ``received_date`` is at least ``stale_days`` before ``today``. There is
-    no stage-change log. ``last_updated`` is the timestamp written when a
-    newer email changes the stage and when the application row is edited,
-    so a notes-only edit counts as an update.
+    no stage-change log. ``last_updated`` is the stage clock: a newer email
+    writes it, and a manual stage change writes it. A notes, company, or
+    title edit leaves it unchanged so mail already in the inbox can still
+    advance the stage.
     """
     counts = stage_counts([row.stage for row in applications])
     total = len(applications)

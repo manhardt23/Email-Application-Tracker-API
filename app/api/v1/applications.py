@@ -4,6 +4,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel
 from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm.attributes import flag_modified
 from starlette.requests import Request
 
 from app.api.v1.emails import flatten_email
@@ -84,6 +85,7 @@ def update_application(application_id: int, body: ApplicationUpdate, db: DbDep, 
     application = repo.get_by_id(application_id)
     if not application:
         raise HTTPException(status_code=404, detail="Application not found")
+    previous_updated = application.last_updated
     if "stage" in body.model_fields_set:
         if body.stage is None:
             raise HTTPException(status_code=422, detail="stage cannot be null")
@@ -113,6 +115,14 @@ def update_application(application_id: int, body: ApplicationUpdate, db: DbDep, 
                 status_code=409,
                 detail="An application already exists for that company and position",
             )
+    # last_updated is the stage clock. The column onupdate stamps wall-clock
+    # now whenever another field changes, and update_stage then ignores an
+    # email that is not strictly newer than that stamp. A notes, company, or
+    # title edit leaves the clock where the last stage change put it. A stage
+    # change still moves it, including when notes are saved in the same request.
+    if "stage" not in body.model_fields_set and body.model_fields_set:
+        application.last_updated = previous_updated
+        flag_modified(application, "last_updated")
     db.commit()
     db.refresh(application)
     return application

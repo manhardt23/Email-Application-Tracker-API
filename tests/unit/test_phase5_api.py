@@ -3,7 +3,7 @@ Phase 5 API tests — emails endpoints, applications PUT, jobs DB-backed.
 
 Uses SQLite in-memory via dependency override so no real DB is needed.
 """
-from datetime import datetime
+from datetime import UTC, datetime
 from unittest.mock import patch
 
 import pytest
@@ -20,6 +20,7 @@ from app.api.v1 import jobs as jobs_module
 from app.api.v1.router import api_router
 from app.auth import dependencies as auth_deps
 from app.db.models import Application, Base, Company, Email, EmailAnalysis, User, WorkerRun
+from app.db.repositories.application_repo import ApplicationRepository, as_naive_utc
 from app.services.worker_runtime import clear_max_emails_override, get_max_emails_override
 
 # ---------------------------------------------------------------------------
@@ -379,6 +380,84 @@ def test_put_application_partial_update_no_fields(client, db):
 
     assert resp.status_code == 200
     assert resp.json()["stage"] == "applied"
+
+
+def _stamp(session, application, moment: datetime) -> None:
+    application.last_updated = moment
+    session.commit()
+
+
+def test_notes_edit_keeps_stage_clock(client, db):
+    """A note must not stamp last_updated to wall-clock now.
+
+    update_stage ignores an email that is not strictly newer than that
+    stamp. Saving a note before the worker stores a rejection would leave
+    the application applied.
+    """
+    application = _seed_application(db, stage="applied")
+    _stamp(db, application, datetime(2026, 1, 1))
+
+    resp = client.put(
+        f"/api/v1/applications/{application.id}",
+        json={"notes": "recruiter called"},
+    )
+
+    assert resp.status_code == 200
+    assert resp.json()["notes"] == "recruiter called"
+    db.expire_all()
+    stored = db.get(Application, application.id)
+    assert as_naive_utc(stored.last_updated) == datetime(2026, 1, 1)
+
+    ApplicationRepository(db).update_stage(
+        stored, "rejected", datetime(2026, 3, 15, tzinfo=UTC)
+    )
+    db.commit()
+    db.expire_all()
+    stored = db.get(Application, application.id)
+    assert stored.stage == "rejected"
+    assert as_naive_utc(stored.last_updated) == datetime(2026, 3, 15)
+
+
+def test_title_edit_keeps_stage_clock(client, db):
+    application = _seed_application(db, company_name="Acme", position="Pending title")
+    _stamp(db, application, datetime(2026, 1, 1))
+
+    resp = client.put(
+        f"/api/v1/applications/{application.id}",
+        json={"company_name": "Acme Inc", "position": "Data Scientist"},
+    )
+
+    assert resp.status_code == 200
+    db.expire_all()
+    stored = db.get(Application, application.id)
+    assert stored.position == "Data Scientist"
+    assert stored.company.name == "Acme Inc"
+    assert as_naive_utc(stored.last_updated) == datetime(2026, 1, 1)
+
+
+def test_manual_stage_change_still_moves_the_clock(client, db):
+    """A stage the person sets is current. An older rejection stays behind it."""
+    application = _seed_application(db, stage="applied")
+    _stamp(db, application, datetime(2026, 1, 1))
+
+    resp = client.put(
+        f"/api/v1/applications/{application.id}",
+        json={"stage": "interview"},
+    )
+
+    assert resp.status_code == 200
+    db.expire_all()
+    stored = db.get(Application, application.id)
+    assert stored.stage == "interview"
+    assert as_naive_utc(stored.last_updated) > datetime(2026, 3, 15)
+
+    ApplicationRepository(db).update_stage(
+        stored, "rejected", datetime(2026, 3, 15, tzinfo=UTC)
+    )
+    db.commit()
+    db.expire_all()
+    stored = db.get(Application, application.id)
+    assert stored.stage == "interview"
 
 
 def test_put_application_updates_company_and_position(client, db):
