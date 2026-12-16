@@ -103,9 +103,7 @@ _DIGEST_PATTERNS = (
     r"\bresume your (?:subscription|membership|trial)\b",
     r"\bwe(?:'re| are) hiring\b",
     r"\bjoin our team\b",
-    r"\bapply now\b",
     r"\bnew (?:job )?openings?\b",
-    r"\bopen positions?\b",
     r"\bcareer opportunities\b",
     r"\blooking for (?:an? )?(?:software )?engineers?\b",
     r"\b\d+\s+new jobs\b",
@@ -125,6 +123,15 @@ _DIGEST_PATTERNS = (
     r"\bexclusive deal\b",
     r"\border has shipped\b",
     r"\border is on the way\b",
+)
+
+# Career-site footers and ordinary recruiter wording. "Apply now" and
+# "the open position" show up under a real next-steps note. They must not
+# skip classification. They still veto a weak "you applied" or "thank you
+# for your interest", so a job ad is not stored as a confirmation.
+_FOOTER_PATTERNS = (
+    r"\bapply now\b",
+    r"\bopen positions?\b",
 )
 
 # Account and sign-in notices. These are not applications. A message that
@@ -291,6 +298,7 @@ _JOB_CONTEXT = re.compile(
 )
 
 _DIGEST_RE = tuple(re.compile(p) for p in _DIGEST_PATTERNS)
+_FOOTER_RE = tuple(re.compile(p) for p in _FOOTER_PATTERNS)
 _SECURITY_RE = tuple(re.compile(p) for p in _SECURITY_PATTERNS)
 _BILLING_RE = tuple(re.compile(p) for p in _BILLING_PATTERNS)
 _MEETING_INVITE_RE = tuple(re.compile(p) for p in _MEETING_INVITE_PATTERNS)
@@ -360,6 +368,16 @@ def is_digest_or_newsletter(text: str) -> bool:
     return _matches(_DIGEST_RE, text)
 
 
+def is_career_footer(text: str) -> bool:
+    """True for footer or role wording that is not, by itself, a job ad."""
+    return _matches(_FOOTER_RE, text)
+
+
+def _weak_stage_blocked(text: str) -> bool:
+    """A digest or a career footer vetoes a weak applied line or a soft rejection."""
+    return is_digest_or_newsletter(text) or is_career_footer(text)
+
+
 def is_account_security(text: str) -> bool:
     return _matches(_SECURITY_RE, text)
 
@@ -384,11 +402,11 @@ def ats_interview_correspondence(sender: str | None, text: str) -> bool:
 
 def infer_stage_from_text(text: str) -> str | None:
     """Return a lifecycle stage when the wording is explicit, else None."""
-    digest = is_digest_or_newsletter(text)
+    blocked = _weak_stage_blocked(text)
     if _matches(_REJECT_ALWAYS_RE, text):
         return "rejected"
     if (
-        not digest
+        not blocked
         and _JOB_CONTEXT.search(text) is not None
         and _matches(_REJECT_CONTEXT_RE, text)
     ):
@@ -399,11 +417,11 @@ def infer_stage_from_text(text: str) -> str | None:
         return "assessment"
     if _matches(_INTERVIEW_RE, text):
         return "interview"
-    if not digest and meeting_invite_for_interview(text):
+    if not blocked and meeting_invite_for_interview(text):
         return "interview"
     if _matches(_APPLIED_STRONG_RE, text):
         return "applied"
-    if _matches(_APPLIED_WEAK_RE, text) and not digest:
+    if _matches(_APPLIED_WEAK_RE, text) and not blocked:
         return "applied"
     return None
 
