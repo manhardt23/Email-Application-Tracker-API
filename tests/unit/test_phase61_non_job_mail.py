@@ -3,6 +3,7 @@
 import pytest
 
 from app.email_client.application_signals import (
+    infer_stage,
     is_non_job_noise,
     reconcile_classification,
 )
@@ -153,6 +154,46 @@ class TestJobMailStays:
         kept = reconcile_classification(sender, subject, body, _model(True, "interview"))
         assert kept is not None
         assert kept.is_application is True
+
+    def test_apply_now_footer_does_not_drop_job_correspondence(self):
+        sender = "recruiter@northwind.example"
+        subject = "Next steps"
+        body = (
+            "Following up on our conversation. Next steps: please send your resume. "
+            "Apply now if you want to see other roles."
+        )
+        assert is_non_job_noise(sender, subject, body) is False
+        assert quick_filter(sender, subject, body) is True
+
+    def test_open_position_wording_does_not_drop_job_correspondence(self):
+        sender = "recruiter@northwind.example"
+        subject = "Next steps"
+        body = "Next steps for the open position: please send your resume by Friday."
+        assert is_non_job_noise(sender, subject, body) is False
+        assert quick_filter(sender, subject, body) is True
+
+    def test_apply_now_does_not_turn_a_job_ad_into_a_confirmation(self):
+        sender = "jobs@board.example"
+        subject = "A role you may like"
+        body = "Thank you for your interest in the open position. Apply now."
+        assert infer_stage(subject, body) is None
+        assert quick_filter(sender, subject, body) is False
+
+    def test_apply_now_with_only_a_resume_line_stays_not_relevant(self):
+        sender = "jobs@board.example"
+        samples = (
+            ("Software Engineer", "Apply now. Please send your resume."),
+            ("Designer", "The open position is listed below. Please send your resume."),
+        )
+        for subject, body in samples:
+            assert is_non_job_noise(sender, subject, body) is True
+            assert quick_filter(sender, subject, body) is False
+            overridden = reconcile_classification(
+                sender, subject, body, _model(True, "applied")
+            )
+            assert overridden is not None
+            assert overridden.is_application is False
+            assert overridden.confidence == "medium"
 
 
 class _Scripted:

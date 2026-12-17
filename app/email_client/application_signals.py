@@ -10,9 +10,11 @@ These patterns only do two narrower jobs:
 
 Ordinary marketing, newsletters, account or security notices, billing
 statements, and job-alert digests stay out. A footer that says "apply now"
-does not cancel a real confirmation or rejection. Interview invites and
-reminders from ATS vendors, and meeting invites tied to an interview, stay
-job-related.
+does not cancel a real confirmation, rejection, or next-steps note. The
+same words, with no next-steps line and no lifecycle stage, are a job ad
+and stay out. Interview invites and reminders from ATS vendors, and meeting
+invites tied to an interview, stay job-related when that ad wording is
+absent.
 """
 
 from __future__ import annotations
@@ -103,9 +105,7 @@ _DIGEST_PATTERNS = (
     r"\bresume your (?:subscription|membership|trial)\b",
     r"\bwe(?:'re| are) hiring\b",
     r"\bjoin our team\b",
-    r"\bapply now\b",
     r"\bnew (?:job )?openings?\b",
-    r"\bopen positions?\b",
     r"\bcareer opportunities\b",
     r"\blooking for (?:an? )?(?:software )?engineers?\b",
     r"\b\d+\s+new jobs\b",
@@ -125,6 +125,16 @@ _DIGEST_PATTERNS = (
     r"\bexclusive deal\b",
     r"\border has shipped\b",
     r"\border is on the way\b",
+)
+
+# Career-site footers. "Apply now" and "the open position" show up under a
+# real next-steps note, so they are not digest rules. They still veto a weak
+# applied line, a soft rejection, and a meeting-invite interview. With no
+# next-steps line and no lifecycle stage, the message is a job ad and is
+# skipped, even when it also says "send your resume".
+_FOOTER_PATTERNS = (
+    r"\bapply now\b",
+    r"\bopen positions?\b",
 )
 
 # Account and sign-in notices. These are not applications. A message that
@@ -291,6 +301,8 @@ _JOB_CONTEXT = re.compile(
 )
 
 _DIGEST_RE = tuple(re.compile(p) for p in _DIGEST_PATTERNS)
+_FOOTER_RE = tuple(re.compile(p) for p in _FOOTER_PATTERNS)
+_NEXT_STEPS_RE = re.compile(r"\bnext steps\b")
 _SECURITY_RE = tuple(re.compile(p) for p in _SECURITY_PATTERNS)
 _BILLING_RE = tuple(re.compile(p) for p in _BILLING_PATTERNS)
 _MEETING_INVITE_RE = tuple(re.compile(p) for p in _MEETING_INVITE_PATTERNS)
@@ -360,6 +372,31 @@ def is_digest_or_newsletter(text: str) -> bool:
     return _matches(_DIGEST_RE, text)
 
 
+def is_career_footer(text: str) -> bool:
+    """True for "apply now" or "open position" wording."""
+    return _matches(_FOOTER_RE, text)
+
+
+def _weak_stage_blocked(text: str) -> bool:
+    """A digest or a career footer vetoes a weak stage.
+
+    That is a weak applied line, a soft rejection, or a meeting-invite
+    interview. A direct confirmation, rejection, or interview still counts.
+    """
+    return is_digest_or_newsletter(text) or is_career_footer(text)
+
+
+def _footer_ad_without_next_steps(text: str) -> bool:
+    """A job ad whose only ad language is a career footer.
+
+    The caller has already required that no lifecycle stage matched. "Send
+    your resume" does not keep the message. A next-steps line does.
+    """
+    if not is_career_footer(text):
+        return False
+    return _NEXT_STEPS_RE.search(text) is None
+
+
 def is_account_security(text: str) -> bool:
     return _matches(_SECURITY_RE, text)
 
@@ -384,11 +421,11 @@ def ats_interview_correspondence(sender: str | None, text: str) -> bool:
 
 def infer_stage_from_text(text: str) -> str | None:
     """Return a lifecycle stage when the wording is explicit, else None."""
-    digest = is_digest_or_newsletter(text)
+    blocked = _weak_stage_blocked(text)
     if _matches(_REJECT_ALWAYS_RE, text):
         return "rejected"
     if (
-        not digest
+        not blocked
         and _JOB_CONTEXT.search(text) is not None
         and _matches(_REJECT_CONTEXT_RE, text)
     ):
@@ -399,11 +436,11 @@ def infer_stage_from_text(text: str) -> str | None:
         return "assessment"
     if _matches(_INTERVIEW_RE, text):
         return "interview"
-    if not digest and meeting_invite_for_interview(text):
+    if not blocked and meeting_invite_for_interview(text):
         return "interview"
     if _matches(_APPLIED_STRONG_RE, text):
         return "applied"
-    if _matches(_APPLIED_WEAK_RE, text) and not digest:
+    if _matches(_APPLIED_WEAK_RE, text) and not blocked:
         return "applied"
     return None
 
@@ -420,16 +457,18 @@ def is_non_job_noise(sender: str | None, subject: str | None, body: str | None) 
     """True for obvious non-job mail.
 
     Marketing, newsletters, account or security notices, billing statements,
-    and job-alert digests. An explicit lifecycle email, an ATS interview
-    invite or reminder, and a meeting invite tied to an interview are not noise.
-    Ambiguous mail is not noise: the caller leaves it for review.
+    and job-alert digests. A career footer with no next-steps line is a job
+    ad. An explicit lifecycle email, a next-steps note, an ATS interview
+    invite or reminder, and a meeting invite tied to an interview are not
+    noise when that ad wording is absent. Ambiguous mail is not noise: the
+    caller leaves it for review.
     """
     text = combined_text(subject, body)
     if infer_stage_from_text(text):
         return False
     if is_account_security(text) or is_billing_statement(text):
         return True
-    if is_digest_or_newsletter(text):
+    if is_digest_or_newsletter(text) or _footer_ad_without_next_steps(text):
         return True
     if ats_interview_correspondence(sender, text):
         return False
@@ -445,7 +484,7 @@ def judge_email(sender: str | None, subject: str | None, body: str | None) -> Si
         return SignalJudgment("application", stage)
     if is_account_security(text) or is_billing_statement(text):
         return SignalJudgment("skip")
-    if is_digest_or_newsletter(text):
+    if is_digest_or_newsletter(text) or _footer_ad_without_next_steps(text):
         return SignalJudgment("skip")
     if ats_interview_correspondence(sender, text):
         return SignalJudgment("application", "interview")
