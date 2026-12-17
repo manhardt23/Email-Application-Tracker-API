@@ -10,6 +10,7 @@ import {
 import { api } from "../lib/api";
 import { queryKeys } from "../lib/query-keys";
 import type {
+  EmailDetail,
   EmailRow,
   LinkEmailRequest,
   NotRelevantResponse,
@@ -32,6 +33,15 @@ export function useEmails(offset: number, classification = "all", q = "") {
       return (await api.get<Paginated<EmailRow>>("/emails", { params })).data;
     },
     placeholderData: keepPreviousData,
+  });
+}
+
+/** One email, including the stored body, for the open review row. */
+export function useEmail(id: number | null) {
+  return useQuery({
+    queryKey: queryKeys.emails.detail(id ?? 0),
+    queryFn: async () => (await api.get<EmailDetail>(`/emails/${id}`)).data,
+    enabled: id !== null,
   });
 }
 

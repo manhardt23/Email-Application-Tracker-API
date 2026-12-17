@@ -173,6 +173,10 @@ export type EmailRow = {
   } | null;
 };
 
+export type EmailDetail = EmailRow & {
+  body: string | null;
+};
+
 export type PromoteRequest = {
   company_name?: string;
   position?: string;

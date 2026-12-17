@@ -6,6 +6,7 @@ import { LinkDrawer } from "../components/LinkDrawer";
 import { PageHeader } from "../components/PageHeader";
 import { PromoteDrawer } from "../components/PromoteDrawer";
 import { ReviewCandidates } from "../components/ReviewCandidates";
+import { ReviewEmailPanel } from "../components/ReviewEmailPanel";
 import { Button } from "../components/ui/Button";
 import { Card } from "../components/ui/Card";
 import { ClassificationTag } from "../components/ui/ClassificationTag";
@@ -28,6 +29,7 @@ export function Review() {
   const demo = isDemoSession();
   const toast = useToast();
   const [offset, setOffset] = useState(0);
+  const [openEmailId, setOpenEmailId] = useState<number | null>(null);
   const [promoteEmail, setPromoteEmail] = useState<EmailRow | null>(null);
   const [linkEmail, setLinkEmail] = useState<EmailRow | null>(null);
   const [linkingKey, setLinkingKey] = useState<string | null>(null);
@@ -39,6 +41,10 @@ export function Review() {
   const pageItems = query.data?.items ?? [];
   const total = query.data?.total ?? 0;
   const hasNextPage = offset + pageItems.length < total;
+
+  function toggleEmail(emailId: number) {
+    setOpenEmailId((current) => (current === emailId ? null : emailId));
+  }
 
   function linkCandidate(email: EmailRow, candidate: ReviewCandidate) {
     const key = `${email.id}-${candidate.kind}-${candidate.id}`;
@@ -58,6 +64,7 @@ export function Review() {
   }
 
   function markNotRelevant(email: EmailRow) {
+    if (openEmailId === email.id) setOpenEmailId(null);
     notRelevant.mutate(email.id, {
       onSuccess: (result) => {
         toast({
@@ -131,9 +138,29 @@ export function Review() {
                 <tbody>
                   {pageItems.map((email) => {
                     const candidates = email.review_candidates?.candidates ?? [];
+                    const open = openEmailId === email.id;
+                    const expanded = open || candidates.length > 0;
                     return (
                       <Fragment key={email.id}>
-                        <Tr className={candidates.length > 0 ? "[&>td]:border-b-0" : undefined}>
+                        <Tr
+                          clickable
+                          tabIndex={0}
+                          aria-expanded={open}
+                          aria-controls={open ? `review-email-${email.id}` : undefined}
+                          className={
+                            [expanded ? "[&>td]:border-b-0" : "", open ? "bg-sunken" : ""]
+                              .filter(Boolean)
+                              .join(" ") || undefined
+                          }
+                          onClick={() => toggleEmail(email.id)}
+                          onKeyDown={(event) => {
+                            if (event.target !== event.currentTarget) return;
+                            if (event.key === "Enter" || event.key === " ") {
+                              event.preventDefault();
+                              toggleEmail(email.id);
+                            }
+                          }}
+                        >
                           <Td className="truncate pl-3 font-mono text-[12px] text-text" title={email.sender}>
                             {email.sender}
                           </Td>
@@ -146,7 +173,10 @@ export function Review() {
                           <Td className="truncate font-mono text-text-3">
                             {formatDateTime(email.received_date)}
                           </Td>
-                          <Td className="sticky right-0 z-10 whitespace-nowrap bg-surface text-right">
+                          <Td
+                            className={`sticky right-0 z-10 whitespace-nowrap text-right ${open ? "bg-sunken" : "bg-surface"}`}
+                            onClick={(event) => event.stopPropagation()}
+                          >
                             {demo ? null : (
                               <div className="flex items-center justify-end gap-1.5">
                                 <Button
@@ -177,6 +207,23 @@ export function Review() {
                             )}
                           </Td>
                         </Tr>
+                        {open ? (
+                          <tr>
+                            <td
+                              colSpan={5}
+                              className={
+                                candidates.length > 0
+                                  ? "px-2 pb-2"
+                                  : "border-b border-line px-2 pb-3"
+                              }
+                            >
+                              <ReviewEmailPanel
+                                email={email}
+                                onClose={() => setOpenEmailId(null)}
+                              />
+                            </td>
+                          </tr>
+                        ) : null}
                         {candidates.length > 0 ? (
                           <tr>
                             <td colSpan={5} className="border-b border-line px-2 pb-3">
@@ -208,7 +255,10 @@ export function Review() {
                   size="sm"
                   variant="secondary"
                   disabled={offset === 0}
-                  onClick={() => setOffset(Math.max(0, offset - EMAILS_PAGE_SIZE))}
+                  onClick={() => {
+                    setOpenEmailId(null);
+                    setOffset(Math.max(0, offset - EMAILS_PAGE_SIZE));
+                  }}
                 >
                   Prev
                 </Button>
@@ -216,7 +266,10 @@ export function Review() {
                   size="sm"
                   variant="secondary"
                   disabled={!hasNextPage}
-                  onClick={() => setOffset(offset + EMAILS_PAGE_SIZE)}
+                  onClick={() => {
+                    setOpenEmailId(null);
+                    setOffset(offset + EMAILS_PAGE_SIZE);
+                  }}
                 >
                   Next
                 </Button>
