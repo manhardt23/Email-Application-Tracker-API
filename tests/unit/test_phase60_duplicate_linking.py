@@ -9,14 +9,25 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from sqlalchemy import create_engine, inspect, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.db.ensure_schema import apply_review_candidates
-from app.db.models import Application, Base, Company, Email, EmailAnalysis, JobSuggestion
+from app.db.ensure_schema import apply_pending_title_duplicates, apply_review_candidates
+from app.db.models import (
+    REAL_POSITION_POSTGRES,
+    Application,
+    Base,
+    Company,
+    Email,
+    EmailAnalysis,
+    JobSuggestion,
+)
 from app.db.repositories.application_repo import ApplicationRepository, as_naive_utc
 from app.db.repositories.company_repo import CompanyRepository
 from app.services.application_matcher import (
@@ -551,6 +562,357 @@ def test_rejected_pending_title_does_not_swallow_a_new_confirmation(client, db):
     new = db.get(Application, body["application_id"])
     assert new.position == "Data Scientist"
     assert new.stage == "applied"
+
+
+def test_titleless_confirmation_does_not_reuse_a_rejected_pending_title(client, db):
+    """A confirmation that still has no title must not join a rejected blank.
+
+    Stage updates cannot leave rejected, so the new role would be stored as
+    a rejection. Another Pending title is created instead.
+    """
+    company = _company(db, "Acme")
+    pending = _application(
+        db,
+        company,
+        PENDING_POSITION,
+        stage="rejected",
+        applied_date=datetime(2026, 1, 1),
+        last_updated=datetime(2026, 1, 2),
+    )
+    db.commit()
+    email = _email(
+        db,
+        company="Acme",
+        position="",
+        message_id="p60-rejected-pending-untitled",
+        uid="6425",
+        received=datetime(2026, 6, 5, tzinfo=UTC),
+        body="Thank you for applying. We received your application.",
+    )
+    created = _promote(client, email)
+    assert created.status_code == 200
+    body = created.json()
+    assert body["created"] is True
+    assert body["application_id"] != pending.id
+    assert body["needs_review"] is False
+    assert body["position"] == PENDING_POSITION
+    assert body["stage"] == "applied"
+    db.expire_all()
+    assert db.query(Application).count() == 2
+    stored_pending = db.get(Application, pending.id)
+    assert stored_pending.position == PENDING_POSITION
+    assert stored_pending.stage == "rejected"
+    new = db.get(Application, body["application_id"])
+    assert new.position == PENDING_POSITION
+    assert new.stage == "applied"
+
+
+def test_titleless_confirmation_links_to_the_open_pending_title_in_window(client, db):
+    """A later title-less confirmation joins the open blank inside 60 days."""
+    company = _company(db, "Acme")
+    rejected = _application(
+        db,
+        company,
+        PENDING_POSITION,
+        stage="rejected",
+        applied_date=datetime(2026, 1, 1),
+        last_updated=datetime(2026, 1, 2),
+    )
+    open_blank = _application(
+        db,
+        company,
+        PENDING_POSITION,
+        stage="applied",
+        applied_date=datetime(2026, 5, 20),
+        last_updated=datetime(2026, 5, 21),
+    )
+    db.commit()
+    email = _email(
+        db,
+        company="Acme",
+        position="",
+        message_id="p60-open-pending-in-window",
+        uid="6426",
+        received=datetime(2026, 6, 5, tzinfo=UTC),
+        body="Thank you for applying. We received your application.",
+    )
+    linked = _promote(client, email)
+    assert linked.status_code == 200
+    body = linked.json()
+    assert body["created"] is False
+    assert body["application_id"] == open_blank.id
+    assert body["needs_review"] is False
+    assert body["position"] == PENDING_POSITION
+    assert body["stage"] == "applied"
+    db.expire_all()
+    assert db.query(Application).count() == 2
+    assert db.get(Application, rejected.id).stage == "rejected"
+    assert db.get(Application, open_blank.id).position == PENDING_POSITION
+
+
+def test_titleless_confirmation_reuses_an_open_pending_title_outside_the_window(client, db):
+    """An open Pending title is reused even when it is older than 60 days."""
+    company = _company(db, "Acme")
+    rejected = _application(
+        db,
+        company,
+        PENDING_POSITION,
+        stage="rejected",
+        applied_date=datetime(2025, 6, 1),
+        last_updated=datetime(2025, 6, 2),
+    )
+    open_blank = _application(
+        db,
+        company,
+        PENDING_POSITION,
+        stage="applied",
+        applied_date=datetime(2026, 1, 10),
+        last_updated=datetime(2026, 1, 11),
+    )
+    db.commit()
+    email = _email(
+        db,
+        company="Acme",
+        position="",
+        message_id="p60-open-pending-outside-window",
+        uid="6427",
+        received=datetime(2026, 6, 5, tzinfo=UTC),
+        body="Thank you for applying. We received your application.",
+    )
+    linked = _promote(client, email)
+    assert linked.status_code == 200
+    body = linked.json()
+    assert body["created"] is False
+    assert body["application_id"] == open_blank.id
+    assert body["needs_review"] is False
+    assert body["position"] == PENDING_POSITION
+    assert body["stage"] == "applied"
+    db.expire_all()
+    assert db.query(Application).count() == 2
+    stored_open = db.get(Application, open_blank.id)
+    assert stored_open.position == PENDING_POSITION
+    assert stored_open.stage == "applied"
+    assert db.get(Application, rejected.id).stage == "rejected"
+
+
+def test_titled_follow_up_reviews_both_pending_titles(client, db):
+    """A named role does not pick between two Pending title rows."""
+    company = _company(db, "Acme")
+    rejected = _application(
+        db,
+        company,
+        PENDING_POSITION,
+        stage="rejected",
+        applied_date=datetime(2026, 1, 1),
+        last_updated=datetime(2026, 1, 2),
+    )
+    open_blank = _application(
+        db,
+        company,
+        PENDING_POSITION,
+        stage="applied",
+        applied_date=datetime(2026, 5, 1),
+        last_updated=datetime(2026, 5, 2),
+    )
+    db.commit()
+    email = _email(
+        db,
+        company="Acme",
+        position="Data Scientist",
+        message_id="p60-two-pending-titles",
+        uid="6428",
+        received=datetime(2026, 6, 5, tzinfo=UTC),
+        body="Thank you for applying. We received your application.",
+    )
+    waiting = _promote(client, email)
+    assert waiting.status_code == 200
+    body = waiting.json()
+    assert body["created"] is False
+    assert body["application_id"] is None
+    assert body["needs_review"] is True
+    assert set(body["review_candidates"]["application_ids"]) == {rejected.id, open_blank.id}
+    db.expire_all()
+    assert db.query(Application).count() == 2
+    stored_rejected = db.get(Application, rejected.id)
+    stored_open = db.get(Application, open_blank.id)
+    assert stored_rejected.position == PENDING_POSITION
+    assert stored_rejected.stage == "rejected"
+    assert stored_open.position == PENDING_POSITION
+    assert stored_open.stage == "applied"
+
+
+def test_unknown_position_input_creates_a_pending_title(db):
+    """The worker passes Unknown Position when the email names no job.
+
+    That string is still a missing title, so the stored row is Pending title.
+    """
+    company = _company(db, "Acme")
+    pending = _application(
+        db,
+        company,
+        PENDING_POSITION,
+        stage="rejected",
+        applied_date=datetime(2026, 1, 1),
+        last_updated=datetime(2026, 1, 2),
+    )
+    db.commit()
+    result = link_application_email(
+        CompanyRepository(db),
+        ApplicationRepository(db),
+        "Acme",
+        UNKNOWN_POSITION,
+        stage="applied",
+        received=datetime(2026, 6, 5),
+    )
+    assert result.created is True
+    assert result.needs_review is False
+    assert result.application is not None
+    assert result.application.id != pending.id
+    assert result.application.position == PENDING_POSITION
+    assert result.application.stage == "applied"
+    db.expire_all()
+    assert db.query(Application).count() == 2
+    assert db.get(Application, pending.id).stage == "rejected"
+
+
+def test_notes_edit_on_a_second_pending_title_is_not_a_conflict(client, db):
+    company = _company(db, "Acme")
+    _application(
+        db,
+        company,
+        PENDING_POSITION,
+        stage="rejected",
+        applied_date=datetime(2026, 1, 1),
+        last_updated=datetime(2026, 1, 2),
+    )
+    open_blank = _application(
+        db,
+        company,
+        PENDING_POSITION,
+        stage="applied",
+        applied_date=datetime(2026, 5, 1),
+        last_updated=datetime(2026, 5, 2),
+    )
+    db.commit()
+    updated = client.put(
+        f"/api/v1/applications/{open_blank.id}",
+        json={"notes": "second role"},
+    )
+    assert updated.status_code == 200
+    assert updated.json()["notes"] == "second role"
+    assert updated.json()["position"] == PENDING_POSITION
+
+
+def test_real_title_stays_unique_per_company(db):
+    company = _company(db, "Acme")
+    _application(db, company, "Data Scientist")
+    db.commit()
+    db.add(Application(company_id=company.id, position="Data Scientist", stage="applied"))
+    with pytest.raises(IntegrityError):
+        db.flush()
+    db.rollback()
+
+
+def _sqlite_engine():
+    return create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+
+
+def test_pending_title_migration_matches_the_postgres_predicate():
+    script = (
+        Path(__file__).resolve().parents[2] / "migrations" / "010_pending_title_duplicates.sql"
+    ).read_text()
+    assert REAL_POSITION_POSTGRES in script
+    assert "DROP CONSTRAINT IF EXISTS unique_company_position" in script
+    assert script.index("CREATE UNIQUE INDEX") < script.index("DROP CONSTRAINT")
+
+
+def test_pending_title_migration_keeps_existing_duplicate_blanks():
+    """Duplicate Pending title rows must not make the migration fail."""
+    engine = _sqlite_engine()
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "CREATE TABLE applications ("
+                "id INTEGER PRIMARY KEY, "
+                "company_id INTEGER NOT NULL, "
+                "position VARCHAR(500) NOT NULL, "
+                "stage VARCHAR(50) NOT NULL DEFAULT 'applied')"
+            )
+        )
+        connection.execute(
+            text(
+                "INSERT INTO applications (company_id, position, stage) VALUES "
+                "(1, 'Pending title', 'rejected'), "
+                "(1, 'Pending title', 'rejected'), "
+                "(1, 'Data Scientist', 'applied')"
+            )
+        )
+    apply_pending_title_duplicates(engine)
+    apply_pending_title_duplicates(engine)
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO applications (company_id, position, stage) "
+                "VALUES (1, 'Pending title', 'applied')"
+            )
+        )
+    with pytest.raises(IntegrityError):
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO applications (company_id, position, stage) "
+                    "VALUES (1, 'Data Scientist', 'applied')"
+                )
+            )
+
+
+def test_pending_title_migration_replaces_the_full_unique_constraint():
+    engine = _sqlite_engine()
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "CREATE TABLE applications ("
+                "id INTEGER PRIMARY KEY, "
+                "company_id INTEGER NOT NULL, "
+                "position VARCHAR(500) NOT NULL, "
+                "stage VARCHAR(50) NOT NULL DEFAULT 'applied', "
+                "CONSTRAINT unique_company_position UNIQUE (company_id, position))"
+            )
+        )
+        connection.execute(
+            text(
+                "INSERT INTO applications (company_id, position, stage) VALUES "
+                "(1, 'Pending title', 'rejected'), "
+                "(1, 'pending title', 'applied'), "
+                "(1, 'Data Scientist', 'applied')"
+            )
+        )
+    apply_pending_title_duplicates(engine)
+    uniques = {
+        item["name"] for item in inspect(engine).get_unique_constraints("applications")
+    }
+    indexes = {item["name"] for item in inspect(engine).get_indexes("applications")}
+    assert "unique_company_position" not in uniques
+    assert "uq_company_real_position" in indexes
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO applications (company_id, position, stage) "
+                "VALUES (1, 'Pending title', 'applied')"
+            )
+        )
+    with pytest.raises(IntegrityError):
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO applications (company_id, position, stage) "
+                    "VALUES (1, 'Data Scientist', 'interview')"
+                )
+            )
 
 
 def test_interview_does_not_rename_a_rejected_pending_title(client, db):

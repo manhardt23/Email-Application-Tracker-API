@@ -20,6 +20,22 @@ from sqlalchemy.orm import relationship
 
 from app.db.database import Base
 
+# Folded titles that are not a job name. More than one row per company may use
+# one of these. Every other stored title stays unique per company.
+_MISSING_POSITION_LIST = (
+    "'', 'n a', 'na', 'none', 'pending', 'pending title', 'tbd', "
+    "'unknown', 'unknown position'"
+)
+# Same fold as the Postgres ``title_is_missing`` clause: case and punctuation.
+REAL_POSITION_POSTGRES = (
+    "btrim(regexp_replace(lower(coalesce(position, '')), '[^a-z0-9]+', ' ', 'g')) "
+    f"NOT IN ({_MISSING_POSITION_LIST})"
+)
+# SQLite has no regexp_replace. ``N/A`` stays punctuated, so it is listed too.
+REAL_POSITION_SQLITE = (
+    f"lower(trim(position)) NOT IN ({_MISSING_POSITION_LIST}, 'n/a')"
+)
+
 # NOTE: Phase 2 will replace this schema with normalized tables
 # (emails + email_analyses + worker_runs). These models are preserved
 # for Phase 1 to keep the app fully functional during restructuring.
@@ -85,7 +101,14 @@ class Application(Base):
     )
 
     __table_args__ = (
-        UniqueConstraint("company_id", "position", name="unique_company_position"),
+        Index(
+            "uq_company_real_position",
+            "company_id",
+            "position",
+            unique=True,
+            sqlite_where=text(REAL_POSITION_SQLITE),
+            postgresql_where=text(REAL_POSITION_POSTGRES),
+        ),
     )
 
     def __repr__(self) -> str:

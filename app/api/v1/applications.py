@@ -13,6 +13,7 @@ from app.db.models import EmailAnalysis
 from app.db.repositories.application_repo import ApplicationRepository
 from app.db.repositories.company_repo import CompanyRepository
 from app.middleware.rate_limit import EXPENSIVE_LIMIT, limiter
+from app.services.application_matcher import title_is_missing
 
 router = APIRouter()
 
@@ -108,7 +109,8 @@ def update_application(application_id: int, body: ApplicationUpdate, db: DbDep, 
         target_position = body.position.strip()
         application.position = target_position
 
-    if target_position is not None:
+    # Missing titles may repeat. A real title still conflicts with the other row.
+    if target_position is not None and not title_is_missing(target_position):
         existing = repo.find_by_company_and_position(target_company_id, target_position)
         if existing and existing.id != application.id:
             raise HTTPException(
