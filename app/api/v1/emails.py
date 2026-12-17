@@ -25,6 +25,7 @@ from app.services.application_matcher import (
     link_application_email,
     title_is_missing,
 )
+from app.services.email_display import stored_email_text
 from app.services.email_list import classification_clause, parse_classification, search_clause
 
 router = APIRouter()
@@ -348,6 +349,27 @@ def list_emails_for_review(
         .all()
     )
     return [flatten_email(a.email) for a in analyses]
+
+
+@router.get("/{email_id}")
+def get_email(email_id: int, db: DbDep, _user: ReaderUser):
+    """One stored email for the signed-in reader.
+
+    The session schema is the mailbox. A demo session reads the demo schema,
+    and a real login reads the real schema. ``body`` is the stored text, or
+    null when none was kept. Scripts and remote images are removed.
+    """
+    email = (
+        db.query(Email)
+        .options(joinedload(Email.analysis))
+        .filter(Email.id == email_id)
+        .first()
+    )
+    if email is None:
+        raise HTTPException(status_code=404, detail="Email not found")
+    payload = flatten_email(email)
+    payload["body"] = stored_email_text(email.body)
+    return payload
 
 
 @router.post("/{email_id}/promote")
