@@ -62,6 +62,7 @@ EXIT_CONFIG = 3
 UID_STALE_DAYS = 30
 # Widths from app.db.models. Postgres rejects a longer value, the run exits
 # before last_processed_uid moves, and every later check dies on that same row.
+_MESSAGE_ID_MAX = 512
 _SENDER_MAX = 255
 _SUBJECT_MAX = 1000
 _COMPANY_MAX = 255
@@ -462,6 +463,13 @@ def run(
                 logger.warning("run_id=%s invalid UID value=%r", run_id, email_data.uid)
             elif uid_value in window_uids:
                 highest_uid = max(highest_uid, uid_value)
+
+            # emails.message_id is VARCHAR(512). A longer Message-ID is legal
+            # (the header line limit is 998). Postgres rejects the insert, the
+            # cursor never advances, and every later check dies on that same
+            # message. Clip before the duplicate lookup so a retry matches the
+            # value that was stored.
+            email_data.message_id = _fit_column(email_data.message_id, _MESSAGE_ID_MAX)
 
             if email_repo.exists(email_data.message_id, email_data.uid):
                 if uid_value is not None:
