@@ -522,15 +522,17 @@ def test_run_applies_stage_when_email_date_missing(mock_gs):
 def test_run_saves_email_when_sender_missing_or_fields_exceed_columns(mock_gs):
     """A missing From or an overlong field must not abort the check.
 
-    emails.sender is NOT NULL and several columns are length-limited. Postgres
-    rejects the insert, the cursor never advances, and every later check dies
-    on that same message.
+    emails.sender is NOT NULL and several columns are length-limited, including
+    message_id at 512. Postgres rejects the insert, the cursor never advances,
+    and every later check dies on that same message. The duplicate lookup has
+    to use the clipped id so the retry finds the row that was stored.
     """
     infra = _patch_worker_infra()
     mock_gs.return_value = infra["settings"]
+    long_message_id = "<" + ("m" * 600) + "@example.com>"
     email = SimpleNamespace(
         uid="11",
-        message_id="<nosender@example.com>",
+        message_id=long_message_id,
         date=datetime(2026, 11, 26, tzinfo=UTC),
         sender=None,
         subject="S" * 1200,
@@ -573,6 +575,9 @@ def test_run_saves_email_when_sender_missing_or_fields_exceed_columns(mock_gs):
     saved = email_repo.create.call_args.kwargs
     assert saved["sender"] == _MISSING_SENDER
     assert saved["subject"] == "S" * 1000
+    assert len(long_message_id) > 512
+    assert saved["message_id"] == long_message_id[:512]
+    assert email_repo.exists.call_args.args[0] == saved["message_id"]
     classification = analysis_repo.create.call_args.kwargs["classification"]
     assert classification.company == "C" * 255
     assert classification.position == "P" * 500
