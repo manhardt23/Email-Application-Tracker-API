@@ -77,6 +77,38 @@ def _install_idle_failure_repo(monkeypatch, worker_module):
     )
 
 
+def test_normalize_keeps_forwarded_and_dashed_job_text():
+    forwarded = (
+        "FYI\n\n-----Original Message-----\n"
+        "Thank you for applying. We received your application."
+    )
+    dashed = "Follow-up -- your interview is confirmed for March 3 at 2pm."
+    unsub_first = "Unsubscribe from alerts.\nYour interview is confirmed for March 3."
+    signed = "We received your application.\n--\nJane Recruiter\nAcme"
+
+    assert "received your application" in client._normalize_body_text(forwarded).lower()
+    assert "interview is confirmed" in client._normalize_body_text(dashed).lower()
+    assert "interview is confirmed" in client._normalize_body_text(unsub_first).lower()
+    signed_text = client._normalize_body_text(signed)
+    assert "received your application" in signed_text.lower()
+    assert "Jane Recruiter" not in signed_text
+
+
+def test_extract_body_keeps_html_forward_of_a_confirmation():
+    msg = EmailMessage()
+    msg["Subject"] = "Fwd: Acme"
+    msg.set_content("plain fallback")
+    msg.add_alternative(
+        "<html><body>"
+        "<p>-----Original Message-----</p>"
+        "<p>Thank you for applying. We received your application.</p>"
+        "</body></html>",
+        subtype="html",
+    )
+    body = client._extract_body(msg)
+    assert "received your application" in body.lower()
+
+
 def test_fetch_recent_emails_skips_when_message_id_missing(monkeypatch, caplog):
     import logging
     raw_with_id = _build_email_bytes(message_id="<id-1@example.test>")
