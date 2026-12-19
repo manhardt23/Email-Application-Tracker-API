@@ -377,9 +377,18 @@ def _normalize_body_text(body: str) -> str:
     # Clean up noise
     body = re.sub(r"http\S+", "", body)
     body = re.sub(r"www\.\S+", "", body)
+    # Cut a signature only while the body is still lines. Collapsing whitespace
+    # first made "(--|__|==).*" and "unsubscribe.*" run through the rest of the
+    # message. A forwarded "-----Original Message-----", a sentence with "--",
+    # or an unsubscribe line then stored an empty body, and the inbox check
+    # treated a confirmation or interview as not job mail.
+    kept: list[str] = []
+    for line in body.splitlines():
+        if line.strip() in {"--", "__", "=="}:
+            break
+        kept.append(re.sub(r"(?i)unsubscribe.*", "", line))
+    body = " ".join(kept)
     body = re.sub(r"\s+", " ", body)
-    body = re.sub(r"(--|__|==).*", "", body)
-    body = re.sub(r"(?i)unsubscribe.*", "", body)
     return body.strip()
 
 
