@@ -117,10 +117,12 @@ def test_fetch_recent_emails_skips_when_message_id_missing(monkeypatch, caplog):
     monkeypatch.setattr(client, "_connect_to_inbox", lambda: fake_mail)
 
     with caplog.at_level(logging.WARNING):
-        results = client.fetch_recent_emails(limit=10)
+        searched: list[int] = []
+    results = client.fetch_recent_emails(limit=10, searched_uids=searched)
 
     assert len(results) == 1
     assert results[0]["message_id"] == "<id-1@example.test>"
+    assert searched == [1, 2]
     assert "missing required Message-ID header" in caplog.text
 
 
@@ -453,9 +455,11 @@ def test_fetch_recent_emails_keeps_oldest_uid_window(monkeypatch):
 
 
 def test_processor_keeps_uids_the_fetch_could_not_read(monkeypatch):
-    def _fetch(limit, since_uid=1, failed_uids=None):  # noqa: ANN001
+    def _fetch(limit, since_uid=1, failed_uids=None, searched_uids=None):  # noqa: ANN001
         assert since_uid == 5
         failed_uids.append(9)
+        if searched_uids is not None:
+            searched_uids.append(9)
         return []
 
     monkeypatch.setattr("app.services.email_service.fetch_recent_emails", _fetch)
@@ -463,6 +467,7 @@ def test_processor_keeps_uids_the_fetch_could_not_read(monkeypatch):
 
     assert processor.fetch_emails(10, since_uid=5) == []
     assert processor.failed_uids == [9]
+    assert processor.searched_uids == [9]
 
 
 def test_fetch_recent_emails_records_transient_fetch_failure(monkeypatch):

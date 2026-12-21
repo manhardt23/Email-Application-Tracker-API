@@ -437,7 +437,14 @@ def run(
             to_date=backfill_to,
         )
         window_failed = _uid_list(getattr(processor, "failed_uids", None))
-        window_uids = set(_uids_in(getattr(processor, "email_list", None)))
+        # Parsed rows are not the whole window. A missing Message-ID or a parse
+        # error drops the message on purpose, and those UIDs never appear in
+        # email_list. Treating that as an empty inbox holds the cursor, and a
+        # full window of skipped mail then hides every later message.
+        searched_uids = _uid_list(getattr(processor, "searched_uids", None))
+        window_uids = set(searched_uids) or set(
+            _uids_in(getattr(processor, "email_list", None))
+        )
         if deferred_uids:
             processor.fetch_deferred_uids(deferred_uids)
         processor.analyze_emails()
@@ -461,7 +468,7 @@ def run(
             uid_value = _parse_uid(getattr(email_data, "uid", None))
             if uid_value is None:
                 logger.warning("run_id=%s invalid UID value=%r", run_id, email_data.uid)
-            elif uid_value in window_uids:
+            elif uid_value in window_uids and uid_value not in window_failed:
                 highest_uid = max(highest_uid, uid_value)
 
             # emails.message_id is VARCHAR(512). A longer Message-ID is legal
@@ -590,14 +597,21 @@ def run(
             session.commit()
             saved += 1
 
+        # Skipped UIDs are absent from email_list, so the save loop never sees
+        # them. Count every searched UID that did not time out.
+        failed_in_window = set(window_failed)
+        for uid_value in window_uids:
+            if uid_value not in failed_in_window:
+                highest_uid = max(highest_uid, uid_value)
+
         emails_fetched = len(processor.email_list)
         applications_found = len(processor.application_emails)
         if not backfill_mode:
             # "Saved nothing" is not a second failure. A UID is deferred only
             # after a later run times out on a UID this table already recorded.
-            # An empty window or a window where every fetch failed holds the
-            # cursor. Deferred retries are recorded separately and cannot pull
-            # the cursor backward.
+            # An empty search or a window where every fetch failed holds the
+            # cursor. A window of skipped messages still advances it. Deferred
+            # retries are recorded separately and cannot pull the cursor backward.
             attempted_at = datetime.now(UTC)
             if not window_uids:
                 worker_run.last_processed_uid = cursor_uid

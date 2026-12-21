@@ -44,6 +44,7 @@ def fetch_recent_emails(
     limit: int,
     since_uid: int = 1,
     failed_uids: list[int] | None = None,
+    searched_uids: list[int] | None = None,
 ) -> list[dict]:
     """Fetch up to *limit* emails with UID >= *since_uid*.
 
@@ -51,7 +52,8 @@ def fetch_recent_emails(
     stores the highest UID it saw and resumes after it, so a newer slice would
     leave the rest of this search unprocessed and then jump the cursor past it.
     A transient fetch error is appended to *failed_uids* so that message is
-    retried instead of being skipped for good.
+    retried instead of being skipped for good. *searched_uids* receives every
+    UID in that window, including messages the parser skipped.
 
     Retries the connect+search phase once on transient network errors. Per-message
     fetch errors are logged and skipped without aborting the whole run (no log spam).
@@ -99,7 +101,9 @@ def fetch_recent_emails(
         mail_uids = data[0].split()
         # Oldest window, still newest-first inside it. mail_uids[-limit:] is the
         # newest mail, and the worker cursor would then skip every UID before it.
-        recent_uids = list(reversed(mail_uids[:limit]))
+        window_uids = mail_uids[:limit]
+        recent_uids = list(reversed(window_uids))
+        _record_searched_uids(searched_uids, window_uids)
         logger.debug(
             "IMAP search returned %d UIDs from start_uid=%d; processing %d",
             len(mail_uids),
@@ -415,6 +419,21 @@ def _uid_text(uid: bytes | str) -> str:
     if isinstance(uid, bytes):
         return uid.decode(errors="replace")
     return str(uid)
+
+
+def _record_searched_uids(searched_uids: list[int] | None, uids: list[bytes]) -> None:
+    """Remember the UID window the worker must be able to advance past."""
+    if searched_uids is None:
+        return
+    searched_uids.clear()
+    for uid in uids:
+        try:
+            parsed = int(_uid_text(uid))
+        except ValueError:
+            logger.warning("Could not record searched IMAP uid=%r", uid)
+            continue
+        if parsed not in searched_uids:
+            searched_uids.append(parsed)
 
 
 def _record_failed_uid(failed_uids: list[int] | None, uid: bytes | str) -> None:
