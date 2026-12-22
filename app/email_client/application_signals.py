@@ -514,6 +514,16 @@ def stage_rank(stage: str | None) -> int:
     return _STAGE_RANK.get(stage, 1)
 
 
+def reopens_rejected(stage: str | None) -> bool:
+    """True when a later lifecycle email starts a new cycle after a rejection.
+
+    Real titles stay unique, so a second application to the same role reuses
+    the rejected row. Stage rank would otherwise keep that row rejected.
+    """
+    chosen = canonicalize_stage(stage) or (stage or "")
+    return str(chosen).lower() in {"applied", "assessment", "interview", "offer"}
+
+
 def merge_stages(model_stage: str | None, text_stage: str | None) -> str | None:
     """Prefer the email's stage when it is further along, and always keep a rejection."""
     model = canonicalize_stage(model_stage)

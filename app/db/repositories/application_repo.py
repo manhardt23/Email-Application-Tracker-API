@@ -6,7 +6,7 @@ from sqlalchemy.orm.attributes import set_committed_value
 
 from app.db.models import Application, Company, EmailAnalysis, JobEvent
 from app.db.repositories.base import BaseRepository
-from app.email_client.application_signals import stage_rank
+from app.email_client.application_signals import reopens_rejected, stage_rank
 from app.llm.normalization import canonicalize_stage
 
 
@@ -126,9 +126,16 @@ class ApplicationRepository(BaseRepository):
             return
         # A newer "applied" must not walk an interview or offer backwards.
         # A newer rejection still wins: it outranks every other stage.
+        # A later confirmation, interview, assessment, or offer starts a new
+        # cycle on the same unique title, so it may leave rejected.
         current = canonicalize_stage(application.stage) or application.stage
         chosen = canonicalize_stage(new_stage) or new_stage
-        if chosen != "rejected" and stage_rank(chosen) < stage_rank(current):
+        current_key = str(current).lower()
+        if (
+            chosen != "rejected"
+            and stage_rank(chosen) < stage_rank(current)
+            and not (current_key == "rejected" and reopens_rejected(chosen))
+        ):
             return
         application.stage = new_stage
         application.last_updated = date_naive

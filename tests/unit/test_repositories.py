@@ -293,6 +293,18 @@ class TestApplicationRepository:
         repo.update_stage(application, None, datetime.now(UTC))
         assert application.stage == "applied"
 
+    def test_update_stage_reopens_rejected_when_newer(self, session):
+        company = Company(name="ReopenCo")
+        session.add(company)
+        session.flush()
+        repo = ApplicationRepository(session)
+        application = repo.find_or_create(company.id, "Analyst")
+        application.stage = "rejected"
+        application.last_updated = datetime(2026, 2, 1)
+        session.commit()
+        repo.update_stage(application, "applied", datetime(2026, 6, 1, tzinfo=UTC))
+        assert application.stage == "applied"
+
 
 # ---------------------------------------------------------------------------
 # CompanyRepository

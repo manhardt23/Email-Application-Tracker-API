@@ -1409,3 +1409,115 @@ def test_linker_does_not_create_outside_a_confirmation(db):
     assert result.created is False
     assert result.needs_review is True
     assert db.query(Application).count() == 0
+
+
+def test_newer_confirmation_reopens_a_rejected_titled_application(client, db):
+    """A second application to the same unique title must leave rejected.
+
+    Real titles cannot insert a second row. Stage rank used to keep the
+    reused row rejected, so the new confirmation and a later interview
+    never showed up as progress.
+    """
+    company = _company(db, "Acme")
+    rejected = _application(
+        db,
+        company,
+        "Software Engineer",
+        stage="rejected",
+        applied_date=datetime(2026, 1, 1),
+        last_updated=datetime(2026, 2, 1),
+    )
+    db.commit()
+    confirmation = _email(
+        db,
+        company="Acme",
+        position="Software Engineer",
+        message_id="p60-reapply-confirm",
+        uid="6601",
+        received=datetime(2026, 6, 1, tzinfo=UTC),
+        body="Thank you for applying. We received your application.",
+    )
+    promoted = _promote(client, confirmation)
+    assert promoted.status_code == 200
+    body = promoted.json()
+    assert body["created"] is False
+    assert body["application_id"] == rejected.id
+    assert body["stage"] == "applied"
+    db.expire_all()
+    stored = db.get(Application, rejected.id)
+    assert stored.stage == "applied"
+    assert as_naive_utc(stored.last_updated) == datetime(2026, 6, 1)
+    assert db.query(Application).count() == 1
+
+    interview = _email(
+        db,
+        company="Acme",
+        position="Software Engineer",
+        stage="interview",
+        message_id="p60-reapply-interview",
+        uid="6602",
+        received=datetime(2026, 6, 10, tzinfo=UTC),
+        body="We would like to schedule an interview.",
+    )
+    advanced = _promote(client, interview)
+    assert advanced.status_code == 200
+    assert advanced.json()["stage"] == "interview"
+    db.expire_all()
+    stored = db.get(Application, rejected.id)
+    assert stored.stage == "interview"
+    assert as_naive_utc(stored.last_updated) == datetime(2026, 6, 10)
+
+
+def test_older_confirmation_does_not_reopen_a_rejected_application(client, db):
+    company = _company(db, "Acme")
+    rejected = _application(
+        db,
+        company,
+        "Software Engineer",
+        stage="rejected",
+        applied_date=datetime(2026, 1, 1),
+        last_updated=datetime(2026, 3, 15),
+    )
+    db.commit()
+    confirmation = _email(
+        db,
+        company="Acme",
+        position="Software Engineer",
+        message_id="p60-reapply-older",
+        uid="6603",
+        received=datetime(2026, 1, 2, tzinfo=UTC),
+        body="Thank you for applying. We received your application.",
+    )
+    promoted = _promote(client, confirmation)
+    assert promoted.status_code == 200
+    assert promoted.json()["stage"] == "rejected"
+    db.expire_all()
+    stored = db.get(Application, rejected.id)
+    assert stored.stage == "rejected"
+    assert as_naive_utc(stored.last_updated) == datetime(2026, 3, 15)
+
+
+def test_worker_update_stage_reopens_rejected_on_a_newer_confirmation(db):
+    company = _company(db, "Acme")
+    rejected = _application(
+        db,
+        company,
+        "Software Engineer",
+        stage="rejected",
+        applied_date=datetime(2026, 1, 1),
+        last_updated=datetime(2026, 2, 1),
+    )
+    db.commit()
+    repo = ApplicationRepository(db)
+    repo.update_stage(rejected, "applied", datetime(2026, 6, 1, tzinfo=UTC))
+    db.commit()
+    db.expire_all()
+    stored = db.get(Application, rejected.id)
+    assert stored.stage == "applied"
+    assert as_naive_utc(stored.last_updated) == datetime(2026, 6, 1)
+
+    repo.update_stage(stored, "interview", datetime(2026, 6, 10, tzinfo=UTC))
+    db.commit()
+    db.expire_all()
+    stored = db.get(Application, rejected.id)
+    assert stored.stage == "interview"

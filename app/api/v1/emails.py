@@ -13,7 +13,7 @@ from app.db.models import Application, Email, EmailAnalysis, JobEvent, JobSugges
 from app.db.repositories.analysis_repo import AnalysisRepository
 from app.db.repositories.application_repo import ApplicationRepository
 from app.db.repositories.company_repo import CompanyRepository
-from app.email_client.application_signals import infer_stage, stage_rank
+from app.email_client.application_signals import infer_stage, reopens_rejected, stage_rank
 from app.llm.base import EmailClassification
 from app.llm.normalization import canonicalize_stage
 from app.middleware.rate_limit import EXPENSIVE_LIMIT, limiter
@@ -125,6 +125,10 @@ def _merge_promoted_stage(
     current_stage = canonicalize_stage(current) or (current or DEFAULT_STAGE)
     if not _received_is_newer(email_received, last_updated):
         return current_stage
+    # Real titles stay unique, so a later confirmation reuses the rejected
+    # row. Rank alone would leave that row rejected after the new cycle.
+    if str(current_stage).lower() == "rejected" and reopens_rejected(chosen):
+        return chosen
     if chosen == "rejected" or stage_rank(chosen) >= stage_rank(current_stage):
         return chosen
     return current_stage
