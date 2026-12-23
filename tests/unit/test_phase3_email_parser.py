@@ -900,3 +900,80 @@ def test_worker_handles_zero_application_emails(monkeypatch, caplog):
 
     # Zero emails fetched — completion logged
     assert "fetched=0" in caplog.text
+
+
+def test_decode_subject_keeps_plain_text_after_an_encoded_chunk():
+    raw = "=?utf-8?q?Acme_Careers?= : Thank you for applying to Software Engineer"
+    assert (
+        client._decode_subject(raw)
+        == "Acme Careers : Thank you for applying to Software Engineer"
+    )
+
+
+def test_fetch_keeps_confirmation_wording_after_an_encoded_subject_chunk(monkeypatch):
+    raw = (
+        b"From: jobs@acme.test\r\n"
+        b"Subject: =?utf-8?q?Acme_Careers?= : Thank you for applying to Software Engineer\r\n"
+        b"Message-ID: <mixed-subject@acme.test>\r\n"
+        b"Date: Mon, 01 Jan 2024 10:30:00 +0000\r\n"
+        b"\r\n"
+        b"Please see the details in your candidate portal.\r\n"
+    )
+    fake_mail = _FakeMail({b"1": raw})
+    monkeypatch.setattr(client, "_connect_to_inbox", lambda: fake_mail)
+
+    results = client.fetch_recent_emails(limit=1)
+
+    assert len(results) == 1
+    assert results[0]["subject"] == (
+        "Acme Careers : Thank you for applying to Software Engineer"
+    )
+
+
+def test_extract_body_keeps_plaintext_when_html_is_only_an_image():
+    msg = EmailMessage()
+    msg.set_content(
+        "Thank you for applying to Software Engineer. We received your application."
+    )
+    msg.add_alternative(
+        "<html><body><img src='https://cdn.example/logo.png'></body></html>",
+        subtype="html",
+    )
+
+    body = client._extract_body(msg)
+
+    assert "Thank you for applying" in body
+    assert "Software Engineer" in body
+
+
+def test_extract_body_keeps_plaintext_when_html_is_only_a_browser_stub():
+    msg = EmailMessage()
+    msg.set_content(
+        "You are invited to interview for Software Engineer at Acme. "
+        "Please join the Zoom meeting."
+    )
+    msg.add_alternative(
+        "<html><body><p>View this email in your browser</p>"
+        "<img src='https://cdn.example/p.gif'></body></html>",
+        subtype="html",
+    )
+
+    body = client._extract_body(msg)
+
+    assert "invited to interview" in body
+    assert "Software Engineer" in body
+
+
+def test_extract_body_still_prefers_html_when_it_has_the_message():
+    msg = EmailMessage()
+    msg.set_content("Short plaintext.")
+    msg.add_alternative(
+        "<html><body><p>Thank you for applying to Software Engineer at Acme. "
+        "We received your application.</p></body></html>",
+        subtype="html",
+    )
+
+    body = client._extract_body(msg)
+
+    assert "Thank you for applying" in body
+    assert "Short plaintext." not in body

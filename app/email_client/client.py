@@ -343,13 +343,16 @@ def _extract_body(msg) -> str:
             else:
                 plain_parts.append(decoded_payload)
 
-    # Prefer HTML rendering when available; fallback to plaintext.
-    if html_parts:
-        rendered = " ".join(_html_to_text(part) for part in html_parts)
-    else:
-        rendered = " ".join(plain_parts)
-
-    return _normalize_body_text(rendered)
+    # Prefer HTML when it carries the message. An image-only or stub HTML
+    # part used to hide the plaintext confirmation or interview, and the
+    # inbox check then stored an empty body and skipped the email.
+    html_rendered = " ".join(_html_to_text(part) for part in html_parts)
+    plain_rendered = " ".join(plain_parts)
+    html_text = _normalize_body_text(html_rendered)
+    plain_text = _normalize_body_text(plain_rendered)
+    if len(plain_text) > len(html_text):
+        return plain_text
+    return html_text or plain_text
 
 
 def _decode_payload(part: Any) -> str:
@@ -395,13 +398,16 @@ def _normalize_body_text(body: str) -> str:
 def _decode_subject(raw_subject: Any) -> str | None:
     if raw_subject is None:
         return None
-    decoded, encoding = decode_header(raw_subject)[0]
-    subject = (
-        decoded.decode(encoding or "utf-8", errors="ignore")
-        if isinstance(decoded, bytes)
-        else str(decoded)
-    )
-    return _optional_str(subject)
+    # decode_header splits a mixed subject into encoded and plain chunks.
+    # Keeping only the first chunk dropped "Thank you for applying" after an
+    # encoded employer name, and the inbox check skipped the confirmation.
+    parts: list[str] = []
+    for decoded, encoding in decode_header(raw_subject):
+        if isinstance(decoded, bytes):
+            parts.append(decoded.decode(encoding or "utf-8", errors="ignore"))
+        else:
+            parts.append(str(decoded))
+    return _optional_str("".join(parts))
 
 
 def _optional_str(value: Any) -> str | None:
