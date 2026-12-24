@@ -125,6 +125,30 @@ class TestJobMailStays:
         assert email.is_application is True
         assert email.stage == "interview"
 
+    def test_a_plain_offer_is_not_skipped_before_classification(self):
+        sender = "hr@acme.com"
+        subject = "Congratulations"
+        body = (
+            "We are pleased to offer you the Software Engineer role at Acme. "
+            "Please review the attached documents."
+        )
+        assert infer_stage(subject, body) == "offer"
+        assert is_non_job_noise(sender, subject, body) is False
+        assert quick_filter(sender, subject, body) is True
+        email = EmailData(
+            message_id="<offer@example>",
+            uid="offer",
+            sender=sender,
+            subject=subject,
+            date=None,
+            body=body,
+        )
+        refused = _Scripted(_model(False))
+        assert email.classify(refused) is True
+        assert email.is_application is True
+        assert email.stage == "offer"
+        assert refused.calls == 1
+
     def test_confirmation_with_a_marketing_footer_stays_an_application(self):
         sender = "talent@northwind.example"
         subject = "Application received"
@@ -200,6 +224,8 @@ class _Scripted:
     def __init__(self, result: EmailClassification | None) -> None:
         self.result = result
         self.provider_name = "scripted"
+        self.calls = 0
 
     def classify_email(self, sender: str, subject: str, body: str) -> EmailClassification | None:
+        self.calls += 1
         return self.result

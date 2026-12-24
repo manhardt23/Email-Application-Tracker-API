@@ -212,6 +212,13 @@ _OFFER = (
     r"\bjob offer\b",
     r"\b(?:extend|extending) (?:you )?an offer\b",
     r"\b(?:pleased|happy|excited) to (?:extend|make) (?:you )?an offer\b",
+    # "Pleased to offer you the role" never says "offer letter" or "job offer".
+    r"\b(?:pleased|happy|delighted|excited|glad) to offer you\b",
+    r"\b(?:would like|want) to offer you\b",
+    r"\boffer you\b.{0,60}\b(?:role|position|job)\b",
+    r"\b(?:like|want) to make you an offer\b",
+    r"\bmake you an offer\b",
+    r"\bformal offer\b",
     r"\bverbal offer\b",
     r"\bwritten offer\b",
     r"\boffer for the (?:role|position)\b",
@@ -293,6 +300,7 @@ _KEYWORD_PATTERNS = (
     r"\boffer letter\b",
     r"\bjob offer\b",
     r"\boffer of employment\b",
+    r"\boffers?\b",
 )
 
 _JOB_CONTEXT = re.compile(
