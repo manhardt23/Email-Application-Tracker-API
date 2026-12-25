@@ -125,6 +125,100 @@ class TestJobMailStays:
         assert email.is_application is True
         assert email.stage == "interview"
 
+    def test_a_plain_offer_is_not_skipped_before_classification(self):
+        sender = "hr@acme.com"
+        subject = "Congratulations"
+        body = (
+            "We are pleased to offer you the Software Engineer role at Acme. "
+            "Please review the attached documents."
+        )
+        assert infer_stage(subject, body) == "offer"
+        assert is_non_job_noise(sender, subject, body) is False
+        assert quick_filter(sender, subject, body) is True
+        email = EmailData(
+            message_id="<offer@example>",
+            uid="offer",
+            sender=sender,
+            subject=subject,
+            date=None,
+            body=body,
+        )
+        refused = _Scripted(_model(False))
+        assert email.classify(refused) is True
+        assert email.is_application is True
+        assert email.stage == "offer"
+        assert refused.calls == 1
+
+    def test_offering_you_the_role_is_an_offer(self):
+        sender = "hr@acme.com"
+        subject = "Decision"
+        body = "We are offering you the Software Engineer role at Acme."
+        assert infer_stage(subject, body) == "offer"
+        assert quick_filter(sender, subject, body) is True
+
+    @pytest.mark.parametrize(
+        ("sender", "subject", "body"),
+        [
+            (
+                "bank@northwind.example",
+                "Account update",
+                "You have a special financing offer on your card.",
+            ),
+            (
+                "deals@shop.example",
+                "Members",
+                "Exclusive offer for members this week.",
+            ),
+            (
+                "news@letters.example",
+                "This week",
+                "Here is what we offer this month: events and product notes.",
+            ),
+            (
+                "sales@vendor.example",
+                "Quote",
+                "Please review our formal offer for the annual plan.",
+            ),
+            (
+                "sales@vendor.example",
+                "Hello",
+                "We are pleased to offer you a discount on our platform.",
+            ),
+            (
+                "jobs@board.example",
+                "Open role",
+                "We can offer you a role if you apply today.",
+            ),
+            (
+                "deals@shop.com",
+                "Limited time offer",
+                "50% off this weekend only. Special offer for subscribers.",
+            ),
+        ],
+    )
+    def test_promo_and_false_offer_wording_is_not_a_forced_offer(
+        self, sender: str, subject: str, body: str
+    ):
+        assert infer_stage(subject, body) is None
+        email = EmailData(
+            message_id="<promo@example>",
+            uid="promo",
+            sender=sender,
+            subject=subject,
+            date=None,
+            body=body,
+        )
+        refused = _Scripted(_model(False))
+        assert email.classify(refused) is False
+        assert email.is_application is False
+        assert email.stage != "offer"
+        if sender.startswith("jobs@"):
+            # A job ad may reach the model. It must not be forced to offer.
+            assert refused.calls in {0, 1}
+        else:
+            assert quick_filter(sender, subject, body) is False
+            assert refused.calls == 0
+
     def test_confirmation_with_a_marketing_footer_stays_an_application(self):
         sender = "talent@northwind.example"
         subject = "Application received"
@@ -340,6 +434,8 @@ class _Scripted:
     def __init__(self, result: EmailClassification | None) -> None:
         self.result = result
         self.provider_name = "scripted"
+        self.calls = 0
 
     def classify_email(self, sender: str, subject: str, body: str) -> EmailClassification | None:
+        self.calls += 1
         return self.result

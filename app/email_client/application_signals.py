@@ -218,6 +218,13 @@ _OFFER = (
     r"\bjob offer\b",
     r"\b(?:extend|extending) (?:you )?an offer\b",
     r"\b(?:pleased|happy|excited) to (?:extend|make) (?:you )?an offer\b",
+    # Plain employment offers name the role. The same verbs show up in
+    # discounts, sales quotes, and bank mail when no role is named.
+    r"\b(?:pleased|happy|delighted|excited|glad) to offer you\b.{0,80}\b(?:role|position|job)\b",
+    r"\b(?:would like|want) to offer you\b.{0,80}\b(?:role|position|job)\b",
+    r"\boffering you\b.{0,80}\b(?:role|position|job)\b",
+    r"\b(?:like|want) to make you an offer\b.{0,80}\b(?:role|position|job|employment)\b",
+    r"\bformal offer\b.{0,60}\b(?:role|position|job|employment)\b",
     r"\bverbal offer\b",
     r"\bwritten offer\b",
     r"\boffer for the (?:role|position)\b",
@@ -565,6 +572,10 @@ def judge_email(sender: str | None, subject: str | None, body: str | None) -> Si
     # One weak keyword (resume, application, interview) is not a clear
     # application and not an alert. Ask the model instead of skipping it.
     if _keyword_hits(text) >= 1:
+        return SignalJudgment("maybe")
+    # A leftover offer goes to the model only with a job word. Bare
+    # "offer" in a bank or store promo stays skipped.
+    if re.search(r"\boffers?\b", text) and _JOB_CONTEXT.search(text) is not None:
         return SignalJudgment("maybe")
     if re.search(r"\b(?:interview|assessment|phone screen)\b", text) and re.search(
         r"\b(?:schedule|invitation|invite|confirm|zoom|meet)\b", text
