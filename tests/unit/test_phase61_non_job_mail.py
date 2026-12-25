@@ -195,6 +195,146 @@ class TestJobMailStays:
             assert overridden.is_application is False
             assert overridden.confidence == "medium"
 
+    def test_meeting_invite_stays_an_interview_when_the_note_names_the_open_position(self):
+        sender = "noreply@webex.example"
+        subject = "Network Technician interview"
+        body = (
+            "You are invited to a Webex meeting for the Network Technician interview. "
+            "Open position details attached."
+        )
+        assert infer_stage(subject, body) == "interview"
+        assert is_non_job_noise(sender, subject, body) is False
+        assert quick_filter(sender, subject, body) is True
+        email = EmailData(
+            message_id="<webex-open-position@example>",
+            uid="webex-open",
+            sender=sender,
+            subject=subject,
+            date=None,
+            body=body,
+        )
+        assert email.classify(_Scripted(_model(False))) is True
+        assert email.is_application is True
+        assert email.stage == "interview"
+
+    def test_ats_zoom_note_stays_an_interview_when_it_names_the_open_position(self):
+        sender = "notifications@greenhouse.io"
+        subject = "Availability"
+        body = "Please use this Zoom link regarding the open position. Tuesday 2pm."
+        assert is_non_job_noise(sender, subject, body) is False
+        assert quick_filter(sender, subject, body) is True
+        kept = reconcile_classification(sender, subject, body, _model(False))
+        assert kept is not None
+        assert kept.is_application is True
+        assert kept.stage == "interview"
+
+    def test_invited_to_apply_is_still_a_job_ad(self):
+        sender = "jobs@board.example"
+        subject = "You're invited"
+        body = (
+            "You are invited to apply now. We have open positions. "
+            "Our interview process takes two weeks."
+        )
+        assert infer_stage(subject, body) is None
+        assert is_non_job_noise(sender, subject, body) is True
+        assert quick_filter(sender, subject, body) is False
+
+    def test_teams_invite_stays_an_interview_when_the_note_names_the_open_position(self):
+        sender = "recruiter@northwind.example"
+        subject = "Network Technician interview"
+        body = (
+            "You are invited to a Teams meeting for the Network Technician interview. "
+            "Open position details attached."
+        )
+        assert infer_stage(subject, body) == "interview"
+        assert is_non_job_noise(sender, subject, body) is False
+        assert quick_filter(sender, subject, body) is True
+
+    def test_webinar_with_a_zoom_link_and_apply_now_stays_not_relevant(self):
+        sender = "events@acme.example"
+        subject = "Recruiting webinar"
+        body = (
+            "You are invited to our recruiting webinar. Join this Zoom meeting. "
+            "Learn about the interview process. Apply now."
+        )
+        assert infer_stage(subject, body) is None
+        assert is_non_job_noise(sender, subject, body) is True
+        assert quick_filter(sender, subject, body) is False
+        overridden = reconcile_classification(sender, subject, body, _model(True, "interview"))
+        assert overridden is not None
+        assert overridden.is_application is False
+        assert overridden.confidence == "medium"
+
+    def test_info_session_with_a_zoom_link_and_apply_now_stays_not_relevant(self):
+        sender = "campus@acme.example"
+        subject = "Virtual info session"
+        body = (
+            "You are invited to a virtual info session on Zoom. "
+            "Our interview process starts next week. Apply now for the open position."
+        )
+        assert infer_stage(subject, body) is None
+        assert is_non_job_noise(sender, subject, body) is True
+        assert quick_filter(sender, subject, body) is False
+        overridden = reconcile_classification(sender, subject, body, _model(True, "interview"))
+        assert overridden is not None
+        assert overridden.is_application is False
+        assert overridden.confidence == "medium"
+
+    def test_career_fair_with_a_teams_link_and_apply_now_stays_not_relevant(self):
+        sender = "careers@acme.example"
+        subject = "Career fair"
+        body = (
+            "Please join this Microsoft Teams meeting. Interview tips from our recruiters. "
+            "Open positions. Apply now."
+        )
+        assert infer_stage(subject, body) is None
+        assert is_non_job_noise(sender, subject, body) is True
+        assert quick_filter(sender, subject, body) is False
+        overridden = reconcile_classification(sender, subject, body, _model(True, "interview"))
+        assert overridden is not None
+        assert overridden.is_application is False
+        assert overridden.confidence == "medium"
+
+    def test_interview_process_and_tips_with_a_meeting_link_stay_not_relevant(self):
+        sender = "events@acme.example"
+        samples = (
+            (
+                "Join us",
+                "Please join this Zoom meeting. Learn about the interview process. Apply now.",
+            ),
+            (
+                "Join us",
+                "Please join this Microsoft Teams meeting. Interview tips. Open positions.",
+            ),
+        )
+        for subject, body in samples:
+            assert infer_stage(subject, body) is None
+            assert is_non_job_noise(sender, subject, body) is True
+            assert quick_filter(sender, subject, body) is False
+
+    def test_ats_posting_with_zoom_or_interview_wording_stays_not_relevant(self):
+        samples = (
+            (
+                "notifications@greenhouse.io",
+                "Open roles",
+                "Open positions. Apply now. Our interview process takes two weeks.",
+            ),
+            (
+                "jobs@greenhouse.io",
+                "New role",
+                "Apply now. Please send your resume. Zoom interviews available.",
+            ),
+        )
+        for sender, subject, body in samples:
+            assert is_non_job_noise(sender, subject, body) is True
+            assert quick_filter(sender, subject, body) is False
+            overridden = reconcile_classification(
+                sender, subject, body, _model(True, "interview")
+            )
+            assert overridden is not None
+            assert overridden.is_application is False
+            assert overridden.confidence == "medium"
+
 
 class _Scripted:
     def __init__(self, result: EmailClassification | None) -> None:
