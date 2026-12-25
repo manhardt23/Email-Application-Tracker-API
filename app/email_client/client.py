@@ -12,6 +12,11 @@ from typing import Any
 from bs4 import BeautifulSoup
 
 from app.config import get_settings
+from app.email_client.application_signals import (
+    _keyword_hits,
+    combined_text,
+    infer_stage_from_text,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -347,13 +352,14 @@ def _extract_body(msg) -> str:
             else:
                 plain_parts.append(decoded_payload)
 
-    # Prefer HTML rendering when available; fallback to plaintext.
-    if html_parts:
-        rendered = " ".join(_html_to_text(part) for part in html_parts)
-    else:
-        rendered = " ".join(plain_parts)
-
-    return _normalize_body_text(rendered)
+    # Prefer HTML when it carries the message. An image-only or stub HTML
+    # part used to hide the plaintext confirmation or interview, and the
+    # inbox check then stored an empty body and skipped the email.
+    html_rendered = " ".join(_html_to_text(part) for part in html_parts)
+    plain_rendered = " ".join(plain_parts)
+    html_text = _normalize_body_text(html_rendered)
+    plain_text = _normalize_body_text(plain_rendered)
+    return _choose_body_text(html_text, plain_text)
 
 
 def _decode_payload(part: Any) -> str:
@@ -361,10 +367,40 @@ def _decode_payload(part: Any) -> str:
     if payload is None:
         return ""
     charset = part.get_content_charset() or "utf-8"
+    return _decode_bytes(payload, charset)
+
+
+def _decode_bytes(payload: bytes, charset: str | None) -> str:
     try:
-        return payload.decode(charset, errors="ignore")
+        return payload.decode(charset or "utf-8", errors="ignore")
     except (LookupError, UnicodeDecodeError):
         return payload.decode("utf-8", errors="ignore")
+
+
+def _job_wording_rank(text: str) -> int:
+    """2 when the body has a lifecycle stage, 1 for weaker job wording, else 0."""
+    normalized = combined_text(None, text)
+    if not normalized:
+        return 0
+    if infer_stage_from_text(normalized):
+        return 2
+    if _keyword_hits(normalized):
+        return 1
+    return 0
+
+
+def _choose_body_text(html_text: str, plain_text: str) -> str:
+    """Keep HTML when it carries the message.
+
+    Use plaintext when HTML is empty, or when HTML lacks the job wording
+    that plaintext has. Length is not a signal: chrome can be longer than a
+    confirmation, and a quoted thread can be longer than a short HTML note.
+    """
+    if not html_text:
+        return plain_text
+    if _job_wording_rank(plain_text) > _job_wording_rank(html_text):
+        return plain_text
+    return html_text
 
 
 def _html_to_text(html: str) -> str:
@@ -399,13 +435,16 @@ def _normalize_body_text(body: str) -> str:
 def _decode_subject(raw_subject: Any) -> str | None:
     if raw_subject is None:
         return None
-    decoded, encoding = decode_header(raw_subject)[0]
-    subject = (
-        decoded.decode(encoding or "utf-8", errors="ignore")
-        if isinstance(decoded, bytes)
-        else str(decoded)
-    )
-    return _optional_str(subject)
+    # decode_header splits a mixed subject into encoded and plain chunks.
+    # Keeping only the first chunk dropped "Thank you for applying" after an
+    # encoded employer name, and the inbox check skipped the confirmation.
+    parts: list[str] = []
+    for decoded, encoding in decode_header(raw_subject):
+        if isinstance(decoded, bytes):
+            parts.append(_decode_bytes(decoded, encoding))
+        else:
+            parts.append(str(decoded))
+    return _optional_str("".join(parts))
 
 
 def _optional_str(value: Any) -> str | None:

@@ -5,6 +5,7 @@ from email.message import EmailMessage
 from types import SimpleNamespace
 
 from app.email_client import client
+from app.email_client.application_signals import infer_stage, judge_email
 from app.services.email_service import EmailData, EmailProcessor
 
 
@@ -977,3 +978,211 @@ def test_worker_handles_zero_application_emails(monkeypatch, caplog):
 
     # Zero emails fetched — completion logged
     assert "fetched=0" in caplog.text
+
+
+def test_decode_subject_keeps_plain_text_after_an_encoded_chunk():
+    raw = "=?utf-8?q?Acme_Careers?= : Thank you for applying to Software Engineer"
+    assert (
+        client._decode_subject(raw)
+        == "Acme Careers : Thank you for applying to Software Engineer"
+    )
+
+
+def test_fetch_keeps_confirmation_wording_after_an_encoded_subject_chunk(monkeypatch):
+    raw = (
+        b"From: jobs@acme.test\r\n"
+        b"Subject: =?utf-8?q?Acme_Careers?= : Thank you for applying to Software Engineer\r\n"
+        b"Message-ID: <mixed-subject@acme.test>\r\n"
+        b"Date: Mon, 01 Jan 2024 10:30:00 +0000\r\n"
+        b"\r\n"
+        b"Please see the details in your candidate portal.\r\n"
+    )
+    fake_mail = _FakeMail({b"1": raw})
+    monkeypatch.setattr(client, "_connect_to_inbox", lambda: fake_mail)
+
+    results = client.fetch_recent_emails(limit=1)
+
+    assert len(results) == 1
+    assert results[0]["subject"] == (
+        "Acme Careers : Thank you for applying to Software Engineer"
+    )
+    judgment = judge_email(
+        results[0]["sender"],
+        results[0]["subject"],
+        results[0]["body"],
+    )
+    assert judgment.disposition == "application"
+    assert judgment.stage == "applied"
+    assert infer_stage(results[0]["subject"], results[0]["body"]) == "applied"
+
+
+def test_decode_subject_joins_adjacent_encoded_words():
+    raw = "=?utf-8?q?Acme?= =?utf-8?q?_Careers?= : Thank you for applying"
+    assert client._decode_subject(raw) == "Acme Careers : Thank you for applying"
+    assert client._decode_subject("=?utf-8?q?Hello?= =?utf-8?q?World?=") == "HelloWorld"
+
+
+def test_decode_subject_keeps_readable_text_after_a_later_unknown_charset():
+    raw = "Thank you for applying =?not-a-charset?q?Acme?="
+    subject = client._decode_subject(raw)
+    assert subject is not None
+    assert subject.startswith("Thank you for applying")
+    assert "Acme" in subject
+
+
+def test_fetch_keeps_message_when_a_later_subject_charset_is_unknown(monkeypatch):
+    raw = (
+        b"From: jobs@acme.test\r\n"
+        b"Subject: Thank you for applying =?not-a-charset?q?Acme?=\r\n"
+        b"Message-ID: <later-charset@acme.test>\r\n"
+        b"Date: Mon, 01 Jan 2024 10:30:00 +0000\r\n"
+        b"\r\n"
+        b"We received your application.\r\n"
+    )
+    fake_mail = _FakeMail({b"1": raw})
+    monkeypatch.setattr(client, "_connect_to_inbox", lambda: fake_mail)
+
+    results = client.fetch_recent_emails(limit=1)
+
+    assert len(results) == 1
+    assert results[0]["subject"].startswith("Thank you for applying")
+    judgment = judge_email(
+        results[0]["sender"],
+        results[0]["subject"],
+        results[0]["body"],
+    )
+    assert judgment.disposition == "application"
+    assert judgment.stage == "applied"
+
+
+def test_extract_body_keeps_plaintext_when_html_is_only_an_image():
+    msg = EmailMessage()
+    msg.set_content(
+        "Thank you for applying to Software Engineer. We received your application."
+    )
+    msg.add_alternative(
+        "<html><body><img src='https://cdn.example/logo.png'></body></html>",
+        subtype="html",
+    )
+
+    body = client._extract_body(msg)
+
+    assert "Thank you for applying" in body
+    assert "Software Engineer" in body
+    judgment = judge_email("jobs@acme.test", "Application update", body)
+    assert judgment.disposition == "application"
+    assert judgment.stage == "applied"
+
+
+def test_extract_body_keeps_plaintext_when_html_is_only_a_browser_stub():
+    msg = EmailMessage()
+    msg.set_content(
+        "You are invited to interview for Software Engineer at Acme. "
+        "Please join the Zoom meeting."
+    )
+    msg.add_alternative(
+        "<html><body><p>View this email in your browser</p>"
+        "<img src='https://cdn.example/p.gif'></body></html>",
+        subtype="html",
+    )
+
+    body = client._extract_body(msg)
+
+    assert "invited to interview" in body
+    assert "Software Engineer" in body
+    judgment = judge_email("jobs@acme.test", "Interview", body)
+    assert judgment.disposition == "application"
+    assert judgment.stage == "interview"
+
+
+def test_extract_body_still_prefers_html_when_it_has_the_message():
+    msg = EmailMessage()
+    msg.set_content("Short plaintext.")
+    msg.add_alternative(
+        "<html><body><p>Thank you for applying to Software Engineer at Acme. "
+        "We received your application.</p></body></html>",
+        subtype="html",
+    )
+
+    body = client._extract_body(msg)
+
+    assert "Thank you for applying" in body
+    assert "Short plaintext." not in body
+    judgment = judge_email("jobs@acme.test", "Update", body)
+    assert judgment.disposition == "application"
+    assert judgment.stage == "applied"
+
+
+def test_extract_body_keeps_plaintext_when_html_chrome_is_longer():
+    msg = EmailMessage()
+    msg.set_content(
+        "Thank you for applying to Software Engineer. We received your application."
+    )
+    msg.add_alternative(
+        "<html><body>"
+        "<p>View this email in your browser</p>"
+        "<p>Home Jobs About Careers Contact Privacy Terms Cookie settings "
+        "Manage preferences</p>"
+        "<p>You are receiving this message because you created a candidate "
+        "profile.</p>"
+        "<img src='https://cdn.example/logo.png'>"
+        "<p>Acme Talent Team | 100 Example Street | Confidentiality notice "
+        "for intended recipient only</p>"
+        "</body></html>",
+        subtype="html",
+    )
+
+    body = client._extract_body(msg)
+
+    assert "Thank you for applying" in body
+    assert "View this email in your browser" not in body
+    judgment = judge_email("jobs@acme.test", "Update", body)
+    assert judgment.disposition == "application"
+    assert judgment.stage == "applied"
+
+
+def test_extract_body_keeps_plaintext_interview_when_html_is_tracking_copy():
+    msg = EmailMessage()
+    msg.set_content(
+        "You are invited to interview for Software Engineer at Acme. "
+        "Please join the Zoom meeting."
+    )
+    msg.add_alternative(
+        "<html><body><p>Having trouble viewing this email? Open in browser. "
+        "Click here to update your communication preferences and download "
+        "our mobile app today.</p>"
+        "<img src='https://track.example/open.gif' width='1' height='1'>"
+        "</body></html>",
+        subtype="html",
+    )
+
+    body = client._extract_body(msg)
+
+    assert "invited to interview" in body
+    assert "Having trouble viewing this email?" not in body
+    judgment = judge_email("jobs@acme.test", "Interview", body)
+    assert judgment.disposition == "application"
+    assert judgment.stage == "interview"
+
+
+def test_extract_body_keeps_shorter_html_confirmation_over_longer_plaintext_quote():
+    msg = EmailMessage()
+    msg.set_content(
+        "Thank you for applying.\n\nOn Mon recruiter wrote:\n"
+        "> Please apply to Software Engineer at Acme. We received many "
+        "applications. Details follow. Details follow. Details follow. "
+        "Details follow. Details follow. Details follow."
+    )
+    msg.add_alternative(
+        "<html><body><p>Thank you for applying to Software Engineer at Acme. "
+        "We received your application.</p></body></html>",
+        subtype="html",
+    )
+
+    body = client._extract_body(msg)
+
+    assert "Thank you for applying to Software Engineer at Acme" in body
+    assert "Details follow" not in body
+    judgment = judge_email("jobs@acme.test", "Update", body)
+    assert judgment.disposition == "application"
+    assert judgment.stage == "applied"
