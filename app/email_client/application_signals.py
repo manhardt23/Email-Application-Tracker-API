@@ -336,6 +336,18 @@ _ASSESSMENT_RE = tuple(re.compile(p) for p in _ASSESSMENT)
 _INTERVIEW_RE = tuple(re.compile(p) for p in _INTERVIEW)
 _APPLIED_STRONG_RE = tuple(re.compile(p) for p in _APPLIED_STRONG)
 _APPLIED_WEAK_RE = tuple(re.compile(p) for p in _APPLIED_WEAK)
+# Receipt or submit wording. Status, survey, and thank-you notes can still
+# classify as applied, but they do not start a new cycle after a rejection.
+_STRONG_CONFIRMATION = (
+    r"\bwe(?:'ve| have)? received your (?:application|resume|cv)\b",
+    r"\byour application (?:has been|was|is) (?:successfully )?"
+    r"(?:received|submitted|sent)\b",
+    r"\bapplication (?:has been|was) (?:successfully )?(?:received|submitted|sent)\b",
+    r"\byour application was sent\b",
+    r"\bapplication (?:received|submitted|confirmation)\b",
+    r"\bconfirm(?:ing|ation of) (?:your |the )?application\b",
+)
+_STRONG_CONFIRMATION_RE = tuple(re.compile(p) for p in _STRONG_CONFIRMATION)
 _KEYWORD_RE = tuple(re.compile(p) for p in _KEYWORD_PATTERNS)
 _ATS_INTERVIEW_RE = re.compile(
     r"\b(?:interviews?|webex|zoom|google meet|(?:microsoft )?teams)\b"
@@ -570,6 +582,26 @@ def stage_rank(stage: str | None) -> int:
     if not stage:
         return 0
     return _STAGE_RANK.get(stage, 1)
+
+
+def is_strong_confirmation(subject: str | None, body: str | None) -> bool:
+    """True when the email is a receipt or submit confirmation, not a status note."""
+    return _matches(_STRONG_CONFIRMATION_RE, combined_text(subject, body))
+
+
+def reopens_rejected(
+    stage: str | None,
+    subject: str | None = None,
+    body: str | None = None,
+) -> bool:
+    """True when a later strong confirmation starts a new cycle after a rejection.
+
+    Real titles stay unique, so a second application to the same role reuses
+    the rejected row. Stage rank would otherwise keep that row rejected.
+    Interview, assessment, offer, and weak or status wording stay rejected.
+    """
+    chosen = canonicalize_stage(stage) or (stage or "")
+    return str(chosen).lower() == "applied" and is_strong_confirmation(subject, body)
 
 
 def merge_stages(model_stage: str | None, text_stage: str | None) -> str | None:
