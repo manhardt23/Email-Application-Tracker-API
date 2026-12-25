@@ -126,6 +126,12 @@ REAL_APPLICATIONS = [
     ),
     (
         "hr@acme.com",
+        "Decision",
+        "We are offering you the Software Engineer role at Acme.",
+        "offer",
+    ),
+    (
+        "hr@acme.com",
         "Coding challenge",
         "Please complete this coding challenge for your application.",
         "assessment",
