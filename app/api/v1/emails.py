@@ -118,16 +118,20 @@ def _merge_promoted_stage(
     specific_request: bool,
     email_received: datetime | None = None,
     last_updated: datetime | None = None,
+    subject: str | None = None,
+    body: str | None = None,
 ) -> str:
     """Don't walk an existing application backwards, or overwrite it from an older email."""
     if created or specific_request:
         return chosen
     current_stage = canonicalize_stage(current) or (current or DEFAULT_STAGE)
+    if email_received is None and str(current_stage).lower() == "rejected":
+        return current_stage
     if not _received_is_newer(email_received, last_updated):
         return current_stage
     # Real titles stay unique, so a later confirmation reuses the rejected
     # row. Rank alone would leave that row rejected after the new cycle.
-    if str(current_stage).lower() == "rejected" and reopens_rejected(chosen):
+    if str(current_stage).lower() == "rejected" and reopens_rejected(chosen, subject, body):
         return chosen
     if chosen == "rejected" or stage_rank(chosen) >= stage_rank(current_stage):
         return chosen
@@ -431,6 +435,8 @@ def promote_email_to_application(
             specific_request=_requested_promote_stage(body) in _SPECIFIC_PROMOTE_STAGES,
             email_received=email.received_date,
             last_updated=previous_updated,
+            subject=email.subject,
+            body=email.body,
         )
         application.stage = merged
         # Assign last_updated ourselves. The column onupdate otherwise stamps

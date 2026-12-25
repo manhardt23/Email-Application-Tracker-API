@@ -121,7 +121,14 @@ def _attach_parked(
         analysis_repo.link_to_application(item["analysis"], application.id)
         item["analysis"].needs_review = False
         item["analysis"].review_candidates = None
-        app_repo.update_stage(application, item["stage"], item["received"])
+        app_repo.update_stage(
+            application,
+            item["stage"],
+            item["received"],
+            subject=item.get("subject"),
+            body=item.get("body"),
+            date_missing=bool(item.get("date_missing")),
+        )
         parked.remove(item)
 
 
@@ -549,6 +556,9 @@ def run(
                                 "position_name": position_name,
                                 "stage": email_data.stage,
                                 "received": received,
+                                "subject": email_data.subject,
+                                "body": email_data.body,
+                                "date_missing": email_data.date is None,
                             }
                         )
                         logger.info(
@@ -580,7 +590,14 @@ def run(
                         # A missing Date header used to skip the stage write, so a
                         # rejection stayed "applied". Use the same timestamp stored
                         # on the email row.
-                        app_repo.update_stage(application, email_data.stage, received)
+                        app_repo.update_stage(
+                            application,
+                            email_data.stage,
+                            received,
+                            subject=email_data.subject,
+                            body=email_data.body,
+                            date_missing=email_data.date is None,
+                        )
                 else:
                     # The queue is only an ambiguous application match.
                     analysis.needs_review = False

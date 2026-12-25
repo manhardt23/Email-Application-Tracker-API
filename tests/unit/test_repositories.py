@@ -302,7 +302,13 @@ class TestApplicationRepository:
         application.stage = "rejected"
         application.last_updated = datetime(2026, 2, 1)
         session.commit()
-        repo.update_stage(application, "applied", datetime(2026, 6, 1, tzinfo=UTC))
+        repo.update_stage(
+            application,
+            "applied",
+            datetime(2026, 6, 1, tzinfo=UTC),
+            subject="Application received",
+            body="We received your application.",
+        )
         assert application.stage == "applied"
 
 

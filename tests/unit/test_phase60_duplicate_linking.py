@@ -18,6 +18,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from app.api.v1.emails import _merge_promoted_stage
 from app.db.ensure_schema import apply_pending_title_duplicates, apply_review_candidates
 from app.db.models import (
     REAL_POSITION_POSTGRES,
@@ -1509,7 +1510,13 @@ def test_worker_update_stage_reopens_rejected_on_a_newer_confirmation(db):
     )
     db.commit()
     repo = ApplicationRepository(db)
-    repo.update_stage(rejected, "applied", datetime(2026, 6, 1, tzinfo=UTC))
+    repo.update_stage(
+        rejected,
+        "applied",
+        datetime(2026, 6, 1, tzinfo=UTC),
+        subject="Update",
+        body="Thank you for applying. We received your application.",
+    )
     db.commit()
     db.expire_all()
     stored = db.get(Application, rejected.id)
@@ -1521,3 +1528,204 @@ def test_worker_update_stage_reopens_rejected_on_a_newer_confirmation(db):
     db.expire_all()
     stored = db.get(Application, rejected.id)
     assert stored.stage == "interview"
+
+
+def _rejected_engineer(db):
+    company = _company(db, "Acme")
+    rejected = _application(
+        db,
+        company,
+        "Software Engineer",
+        stage="rejected",
+        applied_date=datetime(2026, 1, 1),
+        last_updated=datetime(2026, 2, 1),
+    )
+    db.commit()
+    return rejected
+
+
+def test_later_interview_does_not_reopen_a_rejected_application(client, db):
+    rejected = _rejected_engineer(db)
+    interview = _email(
+        db,
+        company="Acme",
+        position="Software Engineer",
+        stage="interview",
+        message_id="p60-reapply-late-interview",
+        uid="6604",
+        received=datetime(2026, 2, 3, tzinfo=UTC),
+        body="We would like to schedule an interview.",
+    )
+    promoted = _promote(client, interview)
+    assert promoted.status_code == 200
+    assert promoted.json()["stage"] == "rejected"
+    db.expire_all()
+    stored = db.get(Application, rejected.id)
+    assert stored.stage == "rejected"
+    assert as_naive_utc(stored.last_updated) == datetime(2026, 2, 1)
+
+
+def test_status_and_thank_you_mail_does_not_reopen_a_rejected_application(client, db):
+    rejected = _rejected_engineer(db)
+    cases = (
+        (
+            "p60-reapply-survey",
+            "6605",
+            "Please complete this short survey about your application status.",
+        ),
+        (
+            "p60-reapply-interest",
+            "6606",
+            "Thank you for your interest in the Software Engineer role.",
+        ),
+        (
+            "p60-reapply-status",
+            "6607",
+            "Following up on your application. We are still reviewing.",
+        ),
+        ("p60-reapply-viewed", "6608", "A recruiter viewed your application."),
+        (
+            "p60-reapply-thanks",
+            "6609",
+            "Thanks for applying. We will be in touch about next steps.",
+        ),
+    )
+    for message_id, uid, body in cases:
+        email = _email(
+            db,
+            company="Acme",
+            position="Software Engineer",
+            message_id=message_id,
+            uid=uid,
+            received=datetime(2026, 6, 1, tzinfo=UTC),
+            body=body,
+        )
+        promoted = _promote(client, email)
+        assert promoted.status_code == 200
+        assert promoted.json()["stage"] == "rejected"
+    db.expire_all()
+    stored = db.get(Application, rejected.id)
+    assert stored.stage == "rejected"
+    assert as_naive_utc(stored.last_updated) == datetime(2026, 2, 1)
+
+
+def test_same_time_confirmation_does_not_reopen_a_rejected_application(client, db):
+    company = _company(db, "Acme")
+    rejected = _application(
+        db,
+        company,
+        "Software Engineer",
+        stage="rejected",
+        applied_date=datetime(2026, 1, 1),
+        last_updated=datetime(2026, 2, 1, 12, 0, 0),
+    )
+    db.commit()
+    confirmation = _email(
+        db,
+        company="Acme",
+        position="Software Engineer",
+        message_id="p60-reapply-same-time",
+        uid="6610",
+        received=datetime(2026, 2, 1, 12, 0, 0, tzinfo=UTC),
+        body="Thank you for applying. We received your application.",
+    )
+    promoted = _promote(client, confirmation)
+    assert promoted.status_code == 200
+    assert promoted.json()["stage"] == "rejected"
+    db.expire_all()
+    stored = db.get(Application, rejected.id)
+    assert stored.stage == "rejected"
+
+
+def test_missing_date_does_not_reopen_a_rejected_application(db):
+    rejected = _rejected_engineer(db)
+    repo = ApplicationRepository(db)
+    repo.update_stage(
+        rejected,
+        "applied",
+        datetime(2026, 6, 1, tzinfo=UTC),
+        subject="Update",
+        body="Thank you for applying. We received your application.",
+        date_missing=True,
+    )
+    db.commit()
+    db.expire_all()
+    stored = db.get(Application, rejected.id)
+    assert stored.stage == "rejected"
+    assert as_naive_utc(stored.last_updated) == datetime(2026, 2, 1)
+
+    merged = _merge_promoted_stage(
+        current="rejected",
+        chosen="applied",
+        created=False,
+        specific_request=False,
+        email_received=None,
+        last_updated=datetime(2026, 2, 1),
+        subject="Update",
+        body="Thank you for applying. We received your application.",
+    )
+    assert merged == "rejected"
+
+
+def test_later_rejection_still_wins_after_a_reopen(db):
+    rejected = _rejected_engineer(db)
+    repo = ApplicationRepository(db)
+    repo.update_stage(
+        rejected,
+        "applied",
+        datetime(2026, 6, 1, tzinfo=UTC),
+        subject="Update",
+        body="We received your application.",
+    )
+    repo.update_stage(rejected, "rejected", datetime(2026, 7, 1, tzinfo=UTC))
+    db.commit()
+    db.expire_all()
+    stored = db.get(Application, rejected.id)
+    assert stored.stage == "rejected"
+    assert as_naive_utc(stored.last_updated) == datetime(2026, 7, 1)
+
+
+def test_manual_link_does_not_reopen_a_rejected_application(client, db):
+    rejected = _rejected_engineer(db)
+    confirmation = _email(
+        db,
+        company="Acme",
+        position="Software Engineer",
+        message_id="p60-reapply-manual-link",
+        uid="6611",
+        received=datetime(2026, 6, 1, tzinfo=UTC),
+        body="Thank you for applying. We received your application.",
+    )
+    linked = client.post(
+        f"/api/v1/emails/{confirmation.id}/link",
+        json={"application_id": rejected.id},
+    )
+    assert linked.status_code == 200
+    db.expire_all()
+    stored = db.get(Application, rejected.id)
+    assert stored.stage == "rejected"
+    assert as_naive_utc(stored.last_updated) == datetime(2026, 2, 1)
+
+
+def test_later_assessment_and_offer_do_not_reopen_a_rejected_application(client, db):
+    rejected = _rejected_engineer(db)
+    for stage, body, message_id, uid in (
+        ("assessment", "Please complete this coding assessment.", "p60-reapply-assess", "6612"),
+        ("offer", "We are pleased to extend an offer.", "p60-reapply-offer", "6613"),
+    ):
+        email = _email(
+            db,
+            company="Acme",
+            position="Software Engineer",
+            stage=stage,
+            message_id=message_id,
+            uid=uid,
+            received=datetime(2026, 6, 1, tzinfo=UTC),
+            body=body,
+        )
+        promoted = _promote(client, email)
+        assert promoted.status_code == 200
+        assert promoted.json()["stage"] == "rejected"
+    db.expire_all()
+    stored = db.get(Application, rejected.id)
+    assert stored.stage == "rejected"

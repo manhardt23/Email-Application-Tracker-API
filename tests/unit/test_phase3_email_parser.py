@@ -727,7 +727,7 @@ def test_worker_processes_new_email_successfully(monkeypatch):
             created_application_positions.append(position)
             return SimpleNamespace(id=202)
 
-        def update_stage(self, application, new_stage, date):  # noqa: ANN001
+        def update_stage(self, application, new_stage, date, **kwargs):  # noqa: ANN001
             return None
 
     class _FakeProcessor:

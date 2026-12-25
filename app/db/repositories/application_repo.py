@@ -116,7 +116,14 @@ class ApplicationRepository(BaseRepository):
         self.session.flush()
 
     def update_stage(
-        self, application: Application, new_stage: str | None, date: datetime | None
+        self,
+        application: Application,
+        new_stage: str | None,
+        date: datetime | None,
+        *,
+        subject: str | None = None,
+        body: str | None = None,
+        date_missing: bool = False,
     ) -> None:
         if not new_stage or date is None:
             return
@@ -126,16 +133,16 @@ class ApplicationRepository(BaseRepository):
             return
         # A newer "applied" must not walk an interview or offer backwards.
         # A newer rejection still wins: it outranks every other stage.
-        # A later confirmation, interview, assessment, or offer starts a new
-        # cycle on the same unique title, so it may leave rejected.
+        # Only a later strong confirmation with a real date may leave rejected.
         current = canonicalize_stage(application.stage) or application.stage
         chosen = canonicalize_stage(new_stage) or new_stage
         current_key = str(current).lower()
-        if (
-            chosen != "rejected"
-            and stage_rank(chosen) < stage_rank(current)
-            and not (current_key == "rejected" and reopens_rejected(chosen))
-        ):
+        reopen = (
+            current_key == "rejected"
+            and not date_missing
+            and reopens_rejected(chosen, subject, body)
+        )
+        if chosen != "rejected" and stage_rank(chosen) < stage_rank(current) and not reopen:
             return
         application.stage = new_stage
         application.last_updated = date_naive
