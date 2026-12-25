@@ -437,10 +437,12 @@ def run(
             to_date=backfill_to,
         )
         window_failed = _uid_list(getattr(processor, "failed_uids", None))
-        # Parsed rows are not the whole window. A missing Message-ID or a parse
-        # error drops the message on purpose, and those UIDs never appear in
-        # email_list. Treating that as an empty inbox holds the cursor, and a
-        # full window of skipped mail then hides every later message.
+        # Parsed rows are not the whole window. A missing Message-ID is skipped
+        # on purpose and never appears in email_list. Treating that as an empty
+        # inbox holds the cursor, and a full window of skipped mail then hides
+        # every later message. A FETCH that did not return the message, or an
+        # unexpected parse error, stays in failed_uids so the cursor cannot
+        # jump unread mail.
         searched_uids = _uid_list(getattr(processor, "searched_uids", None))
         window_uids = set(searched_uids) or set(
             _uids_in(getattr(processor, "email_list", None))
@@ -598,7 +600,7 @@ def run(
             saved += 1
 
         # Skipped UIDs are absent from email_list, so the save loop never sees
-        # them. Count every searched UID that did not time out.
+        # them. Count every searched UID whose fetch returned a message.
         failed_in_window = set(window_failed)
         for uid_value in window_uids:
             if uid_value not in failed_in_window:

@@ -116,13 +116,17 @@ def test_fetch_recent_emails_skips_when_message_id_missing(monkeypatch, caplog):
     fake_mail = _FakeMail({b"1": raw_with_id, b"2": raw_missing_id})
     monkeypatch.setattr(client, "_connect_to_inbox", lambda: fake_mail)
 
+    failed: list[int] = []
     with caplog.at_level(logging.WARNING):
         searched: list[int] = []
-    results = client.fetch_recent_emails(limit=10, searched_uids=searched)
+        results = client.fetch_recent_emails(
+            limit=10, failed_uids=failed, searched_uids=searched
+        )
 
     assert len(results) == 1
     assert results[0]["message_id"] == "<id-1@example.test>"
     assert searched == [1, 2]
+    assert failed == []
     assert "missing required Message-ID header" in caplog.text
 
 
@@ -497,8 +501,8 @@ def test_fetch_recent_emails_records_transient_fetch_failure(monkeypatch):
     assert failed == [2]
 
 
-def test_fetch_recent_emails_permanent_fetch_error_is_not_retried(monkeypatch):
-    """A protocol error is not a dropped connection. Retrying it would stall."""
+def test_fetch_recent_emails_permanent_fetch_error_is_retried(monkeypatch):
+    """A protocol error still means the message was not read. Hold that UID."""
     raw_by_uid = {
         b"1": _build_email_bytes(
             message_id="<kept@example.test>",
@@ -526,7 +530,75 @@ def test_fetch_recent_emails_permanent_fetch_error_is_not_retried(monkeypatch):
     results = client.fetch_recent_emails(limit=10, failed_uids=failed)
 
     assert [item["uid"] for item in results] == ["1"]
-    assert failed == []
+    assert failed == [2]
+
+
+def test_fetch_recent_emails_imap_no_is_retried(monkeypatch):
+    """IMAP NO means FETCH did not return the message."""
+    raw_by_uid = {
+        b"1": _build_email_bytes(
+            message_id="<kept@example.test>",
+            subject="Kept",
+            sender="kept@example.test",
+            body="Kept body",
+        ),
+        b"2": _build_email_bytes(
+            message_id="<unread@example.test>",
+            subject="Unread",
+            sender="unread@example.test",
+            body="Unread body",
+        ),
+    }
+
+    class _NoStatusMail(_FakeMail):
+        def uid(self, command, *args):  # noqa: ANN001
+            if command == "fetch" and args[0] == b"2":
+                return "NO", None
+            return super().uid(command, *args)
+
+    monkeypatch.setattr(client, "_connect_to_inbox", lambda: _NoStatusMail(raw_by_uid))
+    failed: list[int] = []
+    searched: list[int] = []
+
+    results = client.fetch_recent_emails(
+        limit=10, failed_uids=failed, searched_uids=searched
+    )
+
+    assert [item["uid"] for item in results] == ["1"]
+    assert failed == [2]
+    assert searched == [1, 2]
+
+
+def test_fetch_recent_emails_records_unexpected_parse_error(monkeypatch):
+    """A parse exception is not a missing Message-ID. Keep the UID unread."""
+    raw_by_uid = {
+        b"1": _build_email_bytes(
+            message_id="<kept@example.test>",
+            subject="Kept",
+            sender="kept@example.test",
+            body="Kept body",
+        ),
+        b"2": _build_email_bytes(
+            message_id="<broken@example.test>",
+            subject="Broken",
+            sender="broken@example.test",
+            body="Broken body",
+        ),
+    }
+
+    def _boom(msg):  # noqa: ANN001
+        if msg.get("Message-ID") == "<broken@example.test>":
+            raise ValueError("parser blew up")
+        return "Kept body"
+
+    monkeypatch.setattr(client, "_connect_to_inbox", lambda: _FakeMail(raw_by_uid))
+    monkeypatch.setattr(client, "_extract_body", _boom)
+    failed: list[int] = []
+
+    results = client.fetch_recent_emails(limit=10, failed_uids=failed)
+
+    assert [item["uid"] for item in results] == ["1"]
+    assert failed == [2]
 
 
 def test_fetch_recent_emails_malformed_bytes(monkeypatch):

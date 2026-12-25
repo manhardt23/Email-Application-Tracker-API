@@ -1107,6 +1107,58 @@ def test_skipped_window_still_holds_for_a_timeout(mock_gs):
 
 
 @patch("app.worker.get_settings")
+def test_unread_fetch_window_holds_the_cursor(mock_gs):
+    """IMAP NO or IMAP4.error leaves the message unread, so the cursor stays."""
+    infra = _patch_worker_infra()
+    mock_gs.return_value = infra["settings"]
+    email_repo = MagicMock()
+    processor = _ScriptedProcessor(
+        [{"emails": [], "failed": [9, 10], "searched": [9, 10]}]
+    )
+    session_factory = _failure_db()
+    _arm_cursor(infra, 8)
+    opened = _open_tracked(infra, session_factory, processor, email_repo)
+
+    with opened[0], opened[1], opened[2], opened[3], opened[4], opened[5], opened[6], \
+         opened[7], opened[8], opened[9]:
+        assert run() == EXIT_OK
+
+    assert infra["run_obj"].last_processed_uid == 8
+    check = session_factory()
+    attempts = {row.uid: row.attempt_count for row in check.query(ImapFetchFailure).all()}
+    assert attempts == {9: 1, 10: 1}
+    check.close()
+
+
+@patch("app.worker.get_settings")
+def test_parsed_uid_does_not_advance_past_an_unread_fetch(mock_gs):
+    """UID 9 was saved. UID 10 was not read, so the cursor stops at 9."""
+    infra = _patch_worker_infra()
+    mock_gs.return_value = infra["settings"]
+    email_repo = MagicMock()
+    email_repo.exists.return_value = False
+    email_repo.create.return_value = SimpleNamespace(id=1)
+    processor = _ScriptedProcessor(
+        [{"emails": [_mail(9, "<nine@example.com>")], "failed": [10], "searched": [9, 10]}]
+    )
+    session_factory = _failure_db()
+    _arm_cursor(infra, 8)
+    opened = _open_tracked(infra, session_factory, processor, email_repo)
+
+    with opened[0], opened[1], opened[2], opened[3], opened[4], opened[5], opened[6], \
+         opened[7], opened[8], opened[9]:
+        assert run() == EXIT_OK
+
+    assert infra["run_obj"].last_processed_uid == 9
+    email_repo.create.assert_called_once()
+    check = session_factory()
+    row = check.get(ImapFetchFailure, 10)
+    assert row is not None
+    assert row.attempt_count == 1
+    check.close()
+
+
+@patch("app.worker.get_settings")
 def test_empty_window_holds_the_cursor(mock_gs):
     infra = _patch_worker_infra()
     mock_gs.return_value = infra["settings"]
