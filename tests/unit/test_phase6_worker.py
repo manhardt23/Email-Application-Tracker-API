@@ -772,6 +772,7 @@ class _ScriptedProcessor:
         self.index = 0
         self.email_list = []
         self.failed_uids = []
+        self.searched_uids = []
         self.application_emails = []
         self.deferred_calls = []
         self._deferred = None
@@ -784,6 +785,7 @@ class _ScriptedProcessor:
         self.index += 1
         self.email_list = list(step.get("emails", []))
         self.failed_uids = list(step.get("failed", []))
+        self.searched_uids = list(step.get("searched", []))
         self._deferred = step.get("deferred")
         return self.email_list
 
@@ -1046,6 +1048,113 @@ def test_total_fetch_failure_holds_the_cursor(mock_gs):
     attempts = {row.uid: row.attempt_count for row in check.query(ImapFetchFailure).all()}
     assert attempts == {9: 2, 10: 2}
     assert ImapFetchFailureRepository(check).deferred_uids(8) == []
+    check.close()
+
+
+@patch("app.worker.get_settings")
+def test_skipped_uid_window_advances_the_cursor(mock_gs):
+    """A window the parser skipped must not hide the mail after it.
+
+    Messages without a Message-ID are dropped on purpose and never enter
+    email_list. If that looks like an empty inbox, the cursor stays put and
+    every later check fetches the same skipped UIDs. A confirmation sitting
+    after a full skipped window is never read.
+    """
+    infra = _patch_worker_infra()
+    mock_gs.return_value = infra["settings"]
+    email_repo = MagicMock()
+    processor = _ScriptedProcessor(
+        [{"emails": [], "failed": [], "searched": [9, 10, 11]}]
+    )
+    session_factory = _failure_db()
+    _arm_cursor(infra, 8)
+    opened = _open_tracked(infra, session_factory, processor, email_repo)
+
+    with opened[0], opened[1], opened[2], opened[3], opened[4], opened[5], opened[6], \
+         opened[7], opened[8], opened[9]:
+        assert run() == EXIT_OK
+
+    assert infra["run_obj"].last_processed_uid == 11
+    email_repo.create.assert_not_called()
+    check = session_factory()
+    assert check.query(ImapFetchFailure).count() == 0
+    check.close()
+
+
+@patch("app.worker.get_settings")
+def test_skipped_window_still_holds_for_a_timeout(mock_gs):
+    """A skipped UID may advance, but a timeout in the same window may not."""
+    infra = _patch_worker_infra()
+    mock_gs.return_value = infra["settings"]
+    email_repo = MagicMock()
+    processor = _ScriptedProcessor(
+        [{"emails": [], "failed": [9], "searched": [9, 10]}]
+    )
+    session_factory = _failure_db()
+    _arm_cursor(infra, 8)
+    opened = _open_tracked(infra, session_factory, processor, email_repo)
+
+    with opened[0], opened[1], opened[2], opened[3], opened[4], opened[5], opened[6], \
+         opened[7], opened[8], opened[9]:
+        assert run() == EXIT_OK
+
+    assert infra["run_obj"].last_processed_uid == 8
+    check = session_factory()
+    row = check.get(ImapFetchFailure, 9)
+    assert row is not None
+    assert row.attempt_count == 1
+    check.close()
+
+
+@patch("app.worker.get_settings")
+def test_unread_fetch_window_holds_the_cursor(mock_gs):
+    """IMAP NO or IMAP4.error leaves the message unread, so the cursor stays."""
+    infra = _patch_worker_infra()
+    mock_gs.return_value = infra["settings"]
+    email_repo = MagicMock()
+    processor = _ScriptedProcessor(
+        [{"emails": [], "failed": [9, 10], "searched": [9, 10]}]
+    )
+    session_factory = _failure_db()
+    _arm_cursor(infra, 8)
+    opened = _open_tracked(infra, session_factory, processor, email_repo)
+
+    with opened[0], opened[1], opened[2], opened[3], opened[4], opened[5], opened[6], \
+         opened[7], opened[8], opened[9]:
+        assert run() == EXIT_OK
+
+    assert infra["run_obj"].last_processed_uid == 8
+    check = session_factory()
+    attempts = {row.uid: row.attempt_count for row in check.query(ImapFetchFailure).all()}
+    assert attempts == {9: 1, 10: 1}
+    check.close()
+
+
+@patch("app.worker.get_settings")
+def test_parsed_uid_does_not_advance_past_an_unread_fetch(mock_gs):
+    """UID 9 was saved. UID 10 was not read, so the cursor stops at 9."""
+    infra = _patch_worker_infra()
+    mock_gs.return_value = infra["settings"]
+    email_repo = MagicMock()
+    email_repo.exists.return_value = False
+    email_repo.create.return_value = SimpleNamespace(id=1)
+    processor = _ScriptedProcessor(
+        [{"emails": [_mail(9, "<nine@example.com>")], "failed": [10], "searched": [9, 10]}]
+    )
+    session_factory = _failure_db()
+    _arm_cursor(infra, 8)
+    opened = _open_tracked(infra, session_factory, processor, email_repo)
+
+    with opened[0], opened[1], opened[2], opened[3], opened[4], opened[5], opened[6], \
+         opened[7], opened[8], opened[9]:
+        assert run() == EXIT_OK
+
+    assert infra["run_obj"].last_processed_uid == 9
+    email_repo.create.assert_called_once()
+    check = session_factory()
+    row = check.get(ImapFetchFailure, 10)
+    assert row is not None
+    assert row.attempt_count == 1
     check.close()
 
 
