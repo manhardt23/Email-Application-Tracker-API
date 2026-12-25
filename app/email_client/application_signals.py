@@ -14,8 +14,12 @@ does not cancel a real confirmation, rejection, or next-steps note. The
 same words, with no next-steps line and no lifecycle stage, are a job ad
 and stay out. Interview invites and reminders from ATS vendors stay
 job-related. A meeting invite tied to an interview stays job-related when
-it names Zoom, Webex, Teams, Google Meet, or a meeting id, even if the
-same note also says "open position" or "apply now".
+it names Zoom, Webex, Teams, Microsoft Teams, Google Meet, or a meeting
+id, even if the same note also says "open position" or "apply now".
+Webinars, info sessions, career fairs, and notes whose only interview
+wording is "interview process" or "interview tips" stay out. An ATS note
+overrides that footer skip only when it names a meeting tool and a
+scheduling cue.
 """
 
 from __future__ import annotations
@@ -133,7 +137,7 @@ _DIGEST_PATTERNS = (
 # applied line, a soft rejection, and a meeting-invite interview that does
 # not name a meeting tool. With no next-steps line and no lifecycle stage,
 # the message is a job ad and is skipped, even when it also says "send your
-# resume".
+# resume". A webinar, info session, or career fair is still a skip.
 _FOOTER_PATTERNS = (
     r"\bapply now\b",
     r"\bopen positions?\b",
@@ -173,7 +177,7 @@ _MEETING_INVITE_PATTERNS = (
     r"\binvitation:\s",
     r"\bplease join\b",
     r"\bjoin (?:the |your |a |this )?(?:webex|zoom|teams|google meet|meeting)\b",
-    r"\b(?:webex|zoom|google meet|microsoft teams) meeting\b",
+    r"\b(?:webex|zoom|google meet|(?:microsoft )?teams) meeting\b",
     r"\bmeeting (?:id|link|password|invite)\b",
 )
 
@@ -310,9 +314,20 @@ _BILLING_RE = tuple(re.compile(p) for p in _BILLING_PATTERNS)
 _MEETING_INVITE_RE = tuple(re.compile(p) for p in _MEETING_INVITE_PATTERNS)
 # A career footer is common in a real interview note. These tokens are the
 # meeting itself, not "you are invited" or "please join" on a job ad.
+# "Teams" and "Microsoft Teams" both count.
 _STRONG_MEETING_RE = re.compile(
-    r"\b(?:webex|zoom|google meet|microsoft teams)\b"
+    r"\b(?:webex|zoom|google meet|(?:microsoft )?teams)\b"
     r"|\bmeeting (?:id|link|password|invite)\b"
+)
+_GROUP_EVENT_RE = re.compile(
+    r"\b(?:webinars?|info(?:rmation)? sessions?|career fairs?)\b"
+)
+_PERSONAL_INTERVIEW_RE = re.compile(r"\binterview\b(?!\s+(?:process|tips)\b)")
+_SCHEDULE_CUE_RE = re.compile(
+    r"\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b"
+    r"|\b\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)\b"
+    r"|\bavailability\b"
+    r"|\btomorrow\b"
 )
 _REJECT_ALWAYS_RE = tuple(re.compile(p) for p in _REJECT_ALWAYS)
 _REJECT_CONTEXT_RE = tuple(re.compile(p) for p in _REJECT_WITH_CONTEXT)
@@ -323,7 +338,7 @@ _APPLIED_STRONG_RE = tuple(re.compile(p) for p in _APPLIED_STRONG)
 _APPLIED_WEAK_RE = tuple(re.compile(p) for p in _APPLIED_WEAK)
 _KEYWORD_RE = tuple(re.compile(p) for p in _KEYWORD_PATTERNS)
 _ATS_INTERVIEW_RE = re.compile(
-    r"\b(?:interviews?|webex|zoom|google meet|microsoft teams)\b"
+    r"\b(?:interviews?|webex|zoom|google meet|(?:microsoft )?teams)\b"
 )
 
 
@@ -396,11 +411,24 @@ def _weak_stage_blocked(text: str) -> bool:
 
 def _meeting_interview_blocked(text: str) -> bool:
     """A digest vetoes a meeting-invite interview. A career footer does too,
-    unless the note names Zoom, Webex, Teams, Google Meet, or a meeting id.
+    unless the note names Zoom, Webex, Teams, Microsoft Teams, Google Meet,
+    or a meeting id.
     """
     if is_digest_or_newsletter(text):
         return True
     return is_career_footer(text) and _STRONG_MEETING_RE.search(text) is None
+
+
+def _ats_may_override_footer(text: str) -> bool:
+    """An ATS footer note stays an interview only with a meeting tool and a time."""
+    if _GROUP_EVENT_RE.search(text) is not None:
+        return False
+    if re.search(r"\binterview\s+(?:process|tips)\b", text) is not None:
+        return False
+    return (
+        _STRONG_MEETING_RE.search(text) is not None
+        and _SCHEDULE_CUE_RE.search(text) is not None
+    )
 
 
 def _footer_ad_without_next_steps(text: str) -> bool:
@@ -423,8 +451,14 @@ def is_billing_statement(text: str) -> bool:
 
 
 def meeting_invite_for_interview(text: str) -> bool:
-    """A meeting invite that names an interview, not a newsletter mention."""
-    if re.search(r"\binterviews?\b", text) is None:
+    """A meeting invite that names an interview, not a newsletter mention.
+
+    A webinar, info session, or career fair is not that invite. "Interview
+    process" and "interview tips" are not a personal interview.
+    """
+    if _GROUP_EVENT_RE.search(text) is not None:
+        return False
+    if _PERSONAL_INTERVIEW_RE.search(text) is None:
         return False
     return _matches(_MEETING_INVITE_RE, text)
 
@@ -486,7 +520,9 @@ def is_non_job_noise(sender: str | None, subject: str | None, body: str | None) 
         return True
     if is_digest_or_newsletter(text):
         return True
-    if ats_interview_correspondence(sender, text):
+    if ats_interview_correspondence(sender, text) and (
+        not _footer_ad_without_next_steps(text) or _ats_may_override_footer(text)
+    ):
         return False
     if _footer_ad_without_next_steps(text):
         return True
@@ -504,7 +540,9 @@ def judge_email(sender: str | None, subject: str | None, body: str | None) -> Si
         return SignalJudgment("skip")
     if is_digest_or_newsletter(text):
         return SignalJudgment("skip")
-    if ats_interview_correspondence(sender, text):
+    if ats_interview_correspondence(sender, text) and (
+        not _footer_ad_without_next_steps(text) or _ats_may_override_footer(text)
+    ):
         return SignalJudgment("application", "interview")
     if _footer_ad_without_next_steps(text):
         return SignalJudgment("skip")
