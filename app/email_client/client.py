@@ -396,11 +396,16 @@ def _decode_subject(raw_subject: Any) -> str | None:
     if raw_subject is None:
         return None
     decoded, encoding = decode_header(raw_subject)[0]
-    subject = (
-        decoded.decode(encoding or "utf-8", errors="ignore")
-        if isinstance(decoded, bytes)
-        else str(decoded)
-    )
+    if isinstance(decoded, bytes):
+        # Raw 8-bit subjects arrive as unknown-8bit, which Python cannot
+        # decode by name. The LookupError skipped the whole message, so a
+        # confirmation whose subject used an em dash was never stored.
+        try:
+            subject = decoded.decode(encoding or "utf-8", errors="ignore")
+        except (LookupError, UnicodeDecodeError):
+            subject = decoded.decode("utf-8", errors="ignore")
+    else:
+        subject = str(decoded)
     return _optional_str(subject)
 
 
