@@ -156,6 +156,33 @@ class TestJobMailStays:
         assert infer_stage(subject, body) == "offer"
         assert quick_filter(sender, subject, body) is True
 
+    def test_your_offer_attached_is_not_skipped_before_classification(self):
+        sender = "hr@acme.com"
+        subject = "Offer"
+        body = "Your offer is attached. Please review and sign your offer."
+        assert infer_stage(subject, body) == "offer"
+        assert is_non_job_noise(sender, subject, body) is False
+        assert quick_filter(sender, subject, body) is True
+        email = EmailData(
+            message_id="<offer-attached@example>",
+            uid="offer-attached",
+            sender=sender,
+            subject=subject,
+            date=None,
+            body=body,
+        )
+        refused = _Scripted(_model(False))
+        assert email.classify(refused) is True
+        assert email.is_application is True
+        assert email.stage == "offer"
+
+    def test_pleased_to_offer_an_opportunity_is_an_offer(self):
+        sender = "hr@acme.com"
+        subject = "Congratulations"
+        body = "We are pleased to offer you a full-time Software Engineer opportunity at Acme."
+        assert infer_stage(subject, body) == "offer"
+        assert quick_filter(sender, subject, body) is True
+
     @pytest.mark.parametrize(
         ("sender", "subject", "body"),
         [
@@ -193,6 +220,16 @@ class TestJobMailStays:
                 "deals@shop.com",
                 "Limited time offer",
                 "50% off this weekend only. Special offer for subscribers.",
+            ),
+            (
+                "deals@shop.example",
+                "Your offer",
+                "Your offer expires tonight. Shop now.",
+            ),
+            (
+                "bank@northwind.example",
+                "Account",
+                "Your offer is ready. Special financing offer on your card.",
             ),
         ],
     )
@@ -315,6 +352,37 @@ class TestJobMailStays:
         sender = "notifications@greenhouse.io"
         subject = "Availability"
         body = "Please use this Zoom link regarding the open position. Tuesday 2pm."
+        assert is_non_job_noise(sender, subject, body) is False
+        assert quick_filter(sender, subject, body) is True
+        kept = reconcile_classification(sender, subject, body, _model(False))
+        assert kept is not None
+        assert kept.is_application is True
+        assert kept.stage == "interview"
+
+    def test_interview_zoom_link_stays_an_interview_when_the_note_names_the_open_position(self):
+        sender = "notifications@greenhouse.io"
+        subject = "Interview"
+        body = "Please use this Zoom link regarding the open position."
+        assert infer_stage(subject, body) == "interview"
+        assert is_non_job_noise(sender, subject, body) is False
+        assert quick_filter(sender, subject, body) is True
+        email = EmailData(
+            message_id="<zoom-link-open-position@example>",
+            uid="zoom-link-open",
+            sender=sender,
+            subject=subject,
+            date=None,
+            body=body,
+        )
+        refused = _Scripted(_model(False))
+        assert email.classify(refused) is True
+        assert email.is_application is True
+        assert email.stage == "interview"
+
+    def test_ats_zoom_link_without_a_clock_time_stays_an_interview(self):
+        sender = "notifications@greenhouse.io"
+        subject = "Update"
+        body = "Please use this Zoom link regarding the open position."
         assert is_non_job_noise(sender, subject, body) is False
         assert quick_filter(sender, subject, body) is True
         kept = reconcile_classification(sender, subject, body, _model(False))
