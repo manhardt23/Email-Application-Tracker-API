@@ -178,6 +178,7 @@ _MEETING_INVITE_PATTERNS = (
     r"\bplease join\b",
     r"\bjoin (?:the |your |a |this )?(?:webex|zoom|teams|google meet|meeting)\b",
     r"\b(?:webex|zoom|google meet|(?:microsoft )?teams) meeting\b",
+    r"\b(?:webex|zoom|google meet|(?:microsoft )?teams) link\b",
     r"\bmeeting (?:id|link|password|invite)\b",
 )
 
@@ -220,14 +221,21 @@ _OFFER = (
     r"\b(?:pleased|happy|excited) to (?:extend|make) (?:you )?an offer\b",
     # Plain employment offers name the role. The same verbs show up in
     # discounts, sales quotes, and bank mail when no role is named.
-    r"\b(?:pleased|happy|delighted|excited|glad) to offer you\b.{0,80}\b(?:role|position|job)\b",
-    r"\b(?:would like|want) to offer you\b.{0,80}\b(?:role|position|job)\b",
-    r"\boffering you\b.{0,80}\b(?:role|position|job)\b",
+    r"\b(?:pleased|happy|delighted|excited|glad) to offer you\b.{0,80}\b"
+    r"(?:role|position|job|opportunity)\b",
+    r"\b(?:would like|want) to offer you\b.{0,80}\b(?:role|position|job|opportunity)\b",
+    r"\boffering you\b.{0,80}\b(?:role|position|job|opportunity)\b",
     r"\b(?:like|want) to make you an offer\b.{0,80}\b(?:role|position|job|employment)\b",
     r"\bformal offer\b.{0,60}\b(?:role|position|job|employment)\b",
     r"\bverbal offer\b",
     r"\bwritten offer\b",
     r"\boffer for the (?:role|position)\b",
+    # "Your offer is attached" and "sign your offer" are employment offers.
+    # Bare "your offer is ready" still needs one of those job cues, so a
+    # bank or store note is not forced to offer.
+    r"\b(?:sign|review) your offer\b",
+    r"\byour offer\b.{0,40}\b(?:attached|role|position|job|employment)\b",
+    r"\boffer is attached\b",
     r"\bcongratulations\b.{0,80}\b"
     r"(?:an offer|your offer|the offer|offer of|offer letter|job offer)\b",
 )
@@ -324,6 +332,10 @@ _MEETING_INVITE_RE = tuple(re.compile(p) for p in _MEETING_INVITE_PATTERNS)
 # "Teams" and "Microsoft Teams" both count.
 _STRONG_MEETING_RE = re.compile(
     r"\b(?:webex|zoom|google meet|(?:microsoft )?teams)\b"
+    r"|\bmeeting (?:id|link|password|invite)\b"
+)
+_MEETING_LINK_RE = re.compile(
+    r"\b(?:webex|zoom|google meet|(?:microsoft )?teams) link\b"
     r"|\bmeeting (?:id|link|password|invite)\b"
 )
 _GROUP_EVENT_RE = re.compile(
@@ -439,14 +451,21 @@ def _meeting_interview_blocked(text: str) -> bool:
 
 
 def _ats_may_override_footer(text: str) -> bool:
-    """An ATS footer note stays an interview only with a meeting tool and a time."""
+    """An ATS footer note stays an interview with a meeting tool and a cue.
+
+    A clock time is one cue. A personal interview, or a Zoom/Webex/Teams
+    link, is another. "Zoom interviews available" on a posting is not.
+    """
     if _GROUP_EVENT_RE.search(text) is not None:
         return False
     if re.search(r"\binterview\s+(?:process|tips)\b", text) is not None:
         return False
+    if _STRONG_MEETING_RE.search(text) is None:
+        return False
     return (
-        _STRONG_MEETING_RE.search(text) is not None
-        and _SCHEDULE_CUE_RE.search(text) is not None
+        _SCHEDULE_CUE_RE.search(text) is not None
+        or _PERSONAL_INTERVIEW_RE.search(text) is not None
+        or _MEETING_LINK_RE.search(text) is not None
     )
 
 
