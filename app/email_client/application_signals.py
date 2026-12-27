@@ -195,20 +195,21 @@ _REJECT_ALWAYS = (
     r"(?:other|another) (?:candidates|applicants)\b",
     r"\b(?:chosen|chose) (?:to )?(?:move forward with|pursue) "
     r"(?:another|other) (?:candidates|applicants)\b",
-    r"\bthe position you applied for has been filled\b",
+    r"\bthe (?:position|role|job) you applied for has been filled\b",
     r"\bunfortunately\b.{0,80}\bnot (?:be )?moving forward\b",
     r"\b(?:will not|won't|wont) be moving forward\b",
 )
 
 # Needs a job word, and a digest/newsletter vetoes these. Bare "not selected"
 # or "position has been filled" shows up in career advice and closed-role alerts.
+# "Role" and "job" are the same closed-role rejection as "position".
 _REJECT_WITH_CONTEXT = (
     r"\bnot (?:be )?moving forward\b",
     r"\b(?:will not|won't|wont) be (?:proceeding|progressing)\b",
     r"\bdecid(?:ed|ing) not to (?:move forward|proceed|continue)\b",
     r"\bnot selected\b",
     r"\bno longer (?:being )?considered\b",
-    r"\bposition has been filled\b",
+    r"\b(?:position|role|job) has been filled\b",
     r"\bafter careful (?:consideration|review)\b.{0,80}\b(?:not|unable|decline|regret)\b",
 )
 
