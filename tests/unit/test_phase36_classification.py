@@ -83,6 +83,25 @@ REAL_APPLICATIONS = [
         "rejected",
     ),
     (
+        "talent@acme.com",
+        "Role update",
+        "The Software Engineer role has been filled.",
+        "rejected",
+    ),
+    (
+        "talent@acme.com",
+        "Job update",
+        "The job has been filled.",
+        "rejected",
+    ),
+    (
+        "talent@acme.com",
+        "Thank you",
+        "Thank you for your interest in the Software Engineer role. "
+        "The role has been filled.",
+        "rejected",
+    ),
+    (
         "hr@acme.com",
         "Interview invitation",
         "Please pick a time.",
@@ -191,6 +210,11 @@ NOT_APPLICATIONS = [
         "Closed role",
         "This position has been filled. Similar jobs you might like are below.",
     ),
+    (
+        "alerts@example.com",
+        "Closed role",
+        "This role has been filled. Similar jobs you might like are below.",
+    ),
 ]
 
 
@@ -249,6 +273,48 @@ class TestReconcileFalseNegatives:
         assert email.stage == "rejected"
         assert email.is_application is True
         assert classifier.calls == 1
+
+    def test_role_filled_rejection_is_not_skipped_or_stored_as_applied(self):
+        skipped = EmailData(
+            message_id="<filled@acme.com>",
+            uid="8",
+            sender="talent@acme.com",
+            subject="Role update",
+            date=None,
+            body="The Software Engineer role has been filled.",
+        )
+        classifier = _ScriptedClassifier(
+            EmailClassification(is_application=False, stage=None, confidence="high")
+        )
+        assert skipped.classify(classifier) is True
+        assert skipped.stage == "rejected"
+        assert skipped.is_application is True
+        assert classifier.calls == 1
+
+        thanked = EmailData(
+            message_id="<filled-thanks@acme.com>",
+            uid="9",
+            sender="talent@acme.com",
+            subject="Thank you",
+            date=None,
+            body=(
+                "Thank you for your interest in the Software Engineer role. "
+                "The role has been filled."
+            ),
+        )
+        thanked.classify(
+            _ScriptedClassifier(
+                EmailClassification(
+                    is_application=True,
+                    company="Acme",
+                    position="Software Engineer",
+                    stage="applied",
+                    confidence="high",
+                )
+            )
+        )
+        assert thanked.is_application is True
+        assert thanked.stage == "rejected"
 
     def test_model_no_does_not_drop_an_interview_or_offer(self):
         interview = EmailData(
