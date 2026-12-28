@@ -202,6 +202,9 @@ _REJECT_ALWAYS = (
 
 # Needs a job word, and a digest/newsletter vetoes these. Bare "not selected"
 # or "position has been filled" shows up in career advice and closed-role alerts.
+# Active voice ("we have filled the position") is the same closed-role rejection
+# as the passive "position has been filled". Title words may sit between
+# "the" and "position", as in "filled the Software Engineer position".
 _REJECT_WITH_CONTEXT = (
     r"\bnot (?:be )?moving forward\b",
     r"\b(?:will not|won't|wont) be (?:proceeding|progressing)\b",
@@ -209,6 +212,7 @@ _REJECT_WITH_CONTEXT = (
     r"\bnot selected\b",
     r"\bno longer (?:being )?considered\b",
     r"\bposition has been filled\b",
+    r"\bfilled (?:the|this|that|our) (?:[a-z0-9][a-z0-9+.#/-]* ){0,6}(?:position|role|job)s?\b",
     r"\bafter careful (?:consideration|review)\b.{0,80}\b(?:not|unable|decline|regret)\b",
 )
 
