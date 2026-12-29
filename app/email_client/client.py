@@ -20,6 +20,17 @@ from app.email_client.application_signals import (
 
 logger = logging.getLogger(__name__)
 
+# Meeting links are the interview signal when the visible text only says
+# "this link". Classification runs on the stored body, so these hosts have
+# to survive URL cleanup. Other links stay stripped.
+_MEETING_URL_RE = re.compile(
+    r"(?:https?://|www\.)(?:[\w-]+\.)*"
+    r"(?:zoom\.us|zoom\.com|meet\.google\.com|"
+    r"teams\.microsoft\.com|teams\.live\.com|webex\.com)"
+    r"(?:/[^\s]*)?",
+    re.IGNORECASE,
+)
+
 # Errors that are worth retrying once (network blip, server reset, timeout).
 # imaplib.IMAP4.abort is raised on broken connections; OSError/socket.timeout
 # cover TCP-level failures. imaplib.IMAP4.error is a permanent protocol error
@@ -410,11 +421,31 @@ def _html_to_text(html: str) -> str:
         tag.decompose()
 
     # Use line separators so list/table structures do not collapse into one token.
-    return soup.get_text(separator="\n")
+    text = soup.get_text(separator="\n")
+    # get_text drops hrefs. An interview that says "join this link" then
+    # loses the Zoom or Meet URL, and a career footer makes the inbox skip it.
+    hrefs = [
+        tag["href"].strip()
+        for tag in soup.find_all("a", href=True)
+        if isinstance(tag.get("href"), str) and tag["href"].strip()
+    ]
+    if hrefs:
+        text = text + "\n" + "\n".join(hrefs)
+    return text
+
+
+def _meeting_urls(text: str) -> list[str]:
+    found: list[str] = []
+    for match in _MEETING_URL_RE.finditer(text or ""):
+        url = match.group(0).rstrip(").,;]>\"'")
+        if url and url not in found:
+            found.append(url)
+    return found
 
 
 def _normalize_body_text(body: str) -> str:
-    # Clean up noise
+    # Clean up noise, but keep the meeting URL the classifier looks for.
+    meeting_urls = _meeting_urls(body)
     body = re.sub(r"http\S+", "", body)
     body = re.sub(r"www\.\S+", "", body)
     # Cut a signature only while the body is still lines. Collapsing whitespace
@@ -429,7 +460,14 @@ def _normalize_body_text(body: str) -> str:
         kept.append(re.sub(r"(?i)unsubscribe.*", "", line))
     body = " ".join(kept)
     body = re.sub(r"\s+", " ", body)
-    return body.strip()
+    body = body.strip()
+    if meeting_urls:
+        body = f"{body} {' '.join(meeting_urls)}".strip()
+        # meet.google.com does not contain the words "google meet".
+        if any("meet.google.com" in url.lower() for url in meeting_urls):
+            if "google meet" not in body.lower():
+                body = f"{body} google meet"
+    return body
 
 
 def _decode_subject(raw_subject: Any) -> str | None:
