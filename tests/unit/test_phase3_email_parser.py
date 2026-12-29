@@ -1186,3 +1186,71 @@ def test_extract_body_keeps_shorter_html_confirmation_over_longer_plaintext_quot
     judgment = judge_email("jobs@acme.test", "Update", body)
     assert judgment.disposition == "application"
     assert judgment.stage == "applied"
+
+
+def test_extract_body_keeps_html_href_zoom_interview_with_open_position():
+    """Visible text can say "this link" while the Zoom URL lives only in the href.
+
+    URL cleanup used to drop that host. The career footer then made the inbox
+    skip a real Greenhouse interview.
+    """
+    msg = EmailMessage()
+    msg["Subject"] = "Interview"
+    msg.set_content(
+        "Please join this link Tuesday 2pm regarding the open position. "
+        "https://zoom.us/j/555111222"
+    )
+    msg.add_alternative(
+        "<html><body><p>Please join "
+        '<a href="https://zoom.us/j/555111222">this link</a> '
+        "Tuesday 2pm regarding the open position.</p></body></html>",
+        subtype="html",
+    )
+
+    body = client._extract_body(msg)
+
+    assert "zoom.us/j/555111222" in body
+    judgment = judge_email("notifications@greenhouse.io", "Interview", body)
+    assert judgment.disposition == "application"
+    assert judgment.stage == "interview"
+
+
+def test_extract_body_keeps_google_meet_href_interview_with_open_position():
+    msg = EmailMessage()
+    msg.add_alternative(
+        "<html><body><p>Please join "
+        '<a href="https://meet.google.com/abc-defg-hij">this link</a> '
+        "Tuesday 2pm regarding the open position.</p></body></html>",
+        subtype="html",
+    )
+
+    body = client._extract_body(msg)
+
+    assert "meet.google.com/abc-defg-hij" in body
+    assert "google meet" in body.lower()
+    judgment = judge_email("notifications@greenhouse.io", "Interview", body)
+    assert judgment.disposition == "application"
+    assert judgment.stage == "interview"
+
+
+def test_normalize_keeps_meeting_url_and_still_strips_tracking_links():
+    text = client._normalize_body_text(
+        "Please join https://zoom.us/j/555111222 Tuesday 2pm. "
+        "https://track.example/open?id=1"
+    )
+    assert "zoom.us/j/555111222" in text
+    assert "track.example" not in text
+
+
+def test_extract_body_webinar_href_with_apply_now_stays_skipped():
+    msg = EmailMessage()
+    msg.add_alternative(
+        "<html><body><p>You are invited to our recruiting webinar. "
+        '<a href="https://zoom.us/j/999">Join this Zoom meeting</a>. '
+        "Learn about the interview process. Apply now.</p></body></html>",
+        subtype="html",
+    )
+
+    body = client._extract_body(msg)
+    judgment = judge_email("events@acme.example", "Recruiting webinar", body)
+    assert judgment.disposition == "skip"
