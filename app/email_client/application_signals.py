@@ -265,6 +265,11 @@ _INTERVIEW = (
 _APPLIED_STRONG = (
     r"\bthank you for applying\b",
     r"\bthanks for applying\b",
+    # Lever and other ATS templates say "submitting", not "applying".
+    # Those senders are job-board domains, so a miss skips the model and
+    # the confirmation never creates an application.
+    r"\bthank you for submitting your application\b",
+    r"\bthanks for submitting your application\b",
     r"\bthank you for your application\b",
     r"\bthanks for your application\b",
     r"\bwe(?:'ve| have)? received your (?:application|resume|cv)\b",
@@ -353,6 +358,7 @@ _STRONG_CONFIRMATION = (
     r"\byour application was sent\b",
     r"\bapplication (?:received|submitted|confirmation)\b",
     r"\bconfirm(?:ing|ation of) (?:your |the )?application\b",
+    r"\bthank(?:s| you) for submitting your application\b",
 )
 _STRONG_CONFIRMATION_RE = tuple(re.compile(p) for p in _STRONG_CONFIRMATION)
 _KEYWORD_RE = tuple(re.compile(p) for p in _KEYWORD_PATTERNS)
