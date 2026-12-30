@@ -5,6 +5,7 @@ from datetime import datetime
 import pytest
 
 from app.db.models import Application, Company, Email, EmailAnalysis
+from app.email_client.application_signals import infer_stage, is_strong_confirmation
 from app.email_client.quick_filter import quick_filter
 from app.llm.base import EmailClassification
 from app.llm.errors import LLMProviderError, LLMResponseError
@@ -43,6 +44,18 @@ REAL_APPLICATIONS = [
         "notifications@greenhouse.io",
         "Application received",
         "Thank you for applying to Acme.",
+        "applied",
+    ),
+    (
+        "no-reply@lever.co",
+        "Thank you for submitting your application",
+        "Thank you for submitting your application to Acme!",
+        "applied",
+    ),
+    (
+        "noreply@greenhouse.io",
+        "Thanks for submitting your application",
+        "Thanks for submitting your application for the Software Engineer role.",
         "applied",
     ),
     (
@@ -202,6 +215,26 @@ class TestQuickFilterRealApplications:
     def test_newsletters_and_job_alerts_are_skipped(self):
         for sender, subject, body in NOT_APPLICATIONS:
             assert quick_filter(sender, subject, body) is False, subject
+
+    def test_ats_submitting_confirmation_is_an_application(self):
+        sender = "no-reply@lever.co"
+        subject = "Thank you for submitting your application"
+        body = "Thank you for submitting your application to Acme!"
+        email = EmailData(
+            message_id="<submit@lever.co>",
+            uid="submit-1",
+            sender=sender,
+            subject=subject,
+            date=None,
+            body=body,
+        )
+        refused = EmailClassification(is_application=False, confidence="high")
+
+        assert infer_stage(subject, body) == "applied"
+        assert is_strong_confirmation(subject, body) is True
+        assert email.classify(_ScriptedClassifier(refused)) is True
+        assert email.is_application is True
+        assert email.stage == "applied"
 
     def test_job_board_match_is_a_domain_suffix(self):
         # "lever.co" is not a substring match, so clever.co is an employer.

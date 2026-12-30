@@ -74,6 +74,13 @@ class TestQuickFilterConfirmationPatterns:
             email_content="Thank you for applying to our team.",
         ) is True
 
+    def test_ats_thank_you_for_submitting_passes(self):
+        assert quick_filter(
+            sender="no-reply@lever.co",
+            subject="Thank you for submitting your application",
+            email_content="Thank you for submitting your application to Acme!",
+        ) is True
+
     def test_application_status_update_passes(self):
         assert quick_filter(
             sender="hr@company.com",
