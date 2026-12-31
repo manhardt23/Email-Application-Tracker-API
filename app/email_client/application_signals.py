@@ -196,14 +196,23 @@ _REJECT_ALWAYS = (
     r"\b(?:chosen|chose) (?:to )?(?:move forward with|pursue) "
     r"(?:another|other) (?:candidates|applicants)\b",
     r"\bthe position you applied for has been filled\b",
-    r"\bunfortunately\b.{0,80}\bnot (?:be )?moving forward\b",
+    r"\bunfortunately\b.{0,80}\bnot (?:be )?(?:moving|to move) forward\b",
     r"\b(?:will not|won't|wont) be moving forward\b",
+    # Infinitive "move" is the same rejection as gerund "moving". Without a
+    # job word, "decided not to move forward" missed both lists and the
+    # inbox check skipped the email.
+    r"\b(?:have |has )?decided not to move forward\b",
+    r"\bnot moving forward with you\b",
 )
 
 # Needs a job word, and a digest/newsletter vetoes these. Bare "not selected"
 # or "position has been filled" shows up in career advice and closed-role alerts.
 _REJECT_WITH_CONTEXT = (
     r"\bnot (?:be )?moving forward\b",
+    r"\bnot to move forward\b",
+    r"\bunable to move forward\b",
+    r"\b(?:cannot|can not) move forward\b",
+    r"\b(?:will not|won't|wont) be able to move forward\b",
     r"\b(?:will not|won't|wont) be (?:proceeding|progressing)\b",
     r"\bdecid(?:ed|ing) not to (?:move forward|proceed|continue)\b",
     r"\bnot selected\b",

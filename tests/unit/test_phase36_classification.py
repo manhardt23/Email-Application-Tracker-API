@@ -5,6 +5,7 @@ from datetime import datetime
 import pytest
 
 from app.db.models import Application, Company, Email, EmailAnalysis
+from app.email_client.application_signals import judge_email
 from app.email_client.quick_filter import quick_filter
 from app.llm.base import EmailClassification
 from app.llm.errors import LLMProviderError, LLMResponseError
@@ -80,6 +81,24 @@ REAL_APPLICATIONS = [
         "talent@acme.com",
         "Update",
         "We will not be moving forward.",
+        "rejected",
+    ),
+    (
+        "no-reply@greenhouse.io",
+        "Update from Acme",
+        "Unfortunately, we have decided not to move forward.",
+        "rejected",
+    ),
+    (
+        "talent@acme.com",
+        "Update",
+        "We are not moving forward with you at this time.",
+        "rejected",
+    ),
+    (
+        "no-reply@greenhouse.io",
+        "Update",
+        "We are unable to move forward with your application.",
         "rejected",
     ),
     (
@@ -203,6 +222,22 @@ class TestQuickFilterRealApplications:
         for sender, subject, body in NOT_APPLICATIONS:
             assert quick_filter(sender, subject, body) is False, subject
 
+    def test_infinitive_rejection_is_kept_and_similar_jobs_stay_skipped(self):
+        kept = judge_email(
+            "no-reply@greenhouse.io",
+            "Update from Acme",
+            "Unfortunately, we have decided not to move forward.",
+        )
+        assert kept.disposition == "application"
+        assert kept.stage == "rejected"
+
+        skipped = judge_email(
+            "alerts@example.com",
+            "Closed role",
+            "This position has been filled. Similar jobs you might like are below.",
+        )
+        assert skipped.disposition == "skip"
+
     def test_job_board_match_is_a_domain_suffix(self):
         # "lever.co" is not a substring match, so clever.co is an employer.
         assert quick_filter(
@@ -240,6 +275,24 @@ class TestReconcileFalseNegatives:
                 "We regret to inform you that we will not be moving forward "
                 "with your application."
             ),
+        )
+        classifier = _ScriptedClassifier(
+            EmailClassification(is_application=False, stage=None, confidence="high")
+        )
+
+        assert email.classify(classifier) is True
+        assert email.stage == "rejected"
+        assert email.is_application is True
+        assert classifier.calls == 1
+
+    def test_model_no_does_not_drop_an_infinitive_rejection(self):
+        email = EmailData(
+            message_id="<infinitive@greenhouse.io>",
+            uid="11",
+            sender="no-reply@greenhouse.io",
+            subject="Update from Acme",
+            date=None,
+            body="Unfortunately, we have decided not to move forward.",
         )
         classifier = _ScriptedClassifier(
             EmailClassification(is_application=False, stage=None, confidence="high")
