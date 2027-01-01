@@ -5,6 +5,7 @@ from datetime import datetime
 import pytest
 
 from app.db.models import Application, Company, Email, EmailAnalysis
+from app.email_client.application_signals import infer_stage
 from app.email_client.quick_filter import quick_filter
 from app.llm.base import EmailClassification
 from app.llm.errors import LLMProviderError, LLMResponseError
@@ -68,6 +69,25 @@ REAL_APPLICATIONS = [
         "Your interest in Acme",
         "Thank you for your interest in the Staff Engineer position. "
         "After careful review we have decided to pursue other candidates.",
+        "rejected",
+    ),
+    (
+        "no-reply@greenhouse.io",
+        "Acme",
+        "Thank you for your interest. We will be moving forward with other applicants.",
+        "rejected",
+    ),
+    (
+        "talent@acme.com",
+        "Update",
+        "Thank you for your interest in the Software Engineer role. "
+        "We have decided to proceed with other applicants.",
+        "rejected",
+    ),
+    (
+        "talent@acme.com",
+        "Update",
+        "We have decided to move forward with another applicant.",
         "rejected",
     ),
     (
@@ -191,6 +211,11 @@ NOT_APPLICATIONS = [
         "Closed role",
         "This position has been filled. Similar jobs you might like are below.",
     ),
+    (
+        "jobs-noreply@linkedin.com",
+        "Similar jobs",
+        "Other applicants also viewed these roles. 8 new jobs near you.",
+    ),
 ]
 
 
@@ -198,6 +223,42 @@ class TestQuickFilterRealApplications:
     def test_real_application_mail_reaches_the_classifier(self):
         for sender, subject, body, _stage in REAL_APPLICATIONS:
             assert quick_filter(sender, subject, body) is True, subject
+
+    def test_applicant_rejection_wording_is_rejected(self):
+        samples = (
+            (
+                "no-reply@greenhouse.io",
+                "Acme",
+                "Thank you for your interest. We will be moving forward with other applicants.",
+            ),
+            (
+                "talent@acme.com",
+                "Update",
+                "Thank you for your interest in the Software Engineer role. "
+                "We have decided to proceed with other applicants.",
+            ),
+            (
+                "talent@acme.com",
+                "Update",
+                "We have decided to move forward with another applicant.",
+            ),
+        )
+        for sender, subject, body in samples:
+            assert infer_stage(subject, body) == "rejected", body
+            email = EmailData(
+                message_id="<applicants@acme.com>",
+                uid="applicants",
+                sender=sender,
+                subject=subject,
+                date=None,
+                body=body,
+            )
+            classifier = _ScriptedClassifier(
+                EmailClassification(is_application=False, stage=None, confidence="high")
+            )
+            assert email.classify(classifier) is True
+            assert email.stage == "rejected"
+            assert email.is_application is True
 
     def test_newsletters_and_job_alerts_are_skipped(self):
         for sender, subject, body in NOT_APPLICATIONS:
