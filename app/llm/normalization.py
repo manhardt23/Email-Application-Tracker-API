@@ -49,7 +49,8 @@ def canonicalize_stage(stage: Any) -> str | None:
     if text in _CANONICAL_STAGES:
         return text
     if re.search(
-        r"reject|declin|not selected|not moving forward|unsuccessful|other candidates",
+        r"reject|declin|not selected|not moving forward|unsuccessful|"
+        r"other candidates?|other applicants?",
         text,
     ):
         return "rejected"

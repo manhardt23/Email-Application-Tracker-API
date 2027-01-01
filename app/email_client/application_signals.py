@@ -184,17 +184,17 @@ _MEETING_INVITE_PATTERNS = (
 _REJECT_ALWAYS = (
     r"\bregret to inform\b",
     r"\bwe regret\b.{0,40}\b(?:to inform|that we)\b",
-    r"\b(?:pursue|pursuing) other candidates\b",
-    r"\bmoving forward with other candidates\b",
+    r"\b(?:pursue|pursuing) other (?:candidates?|applicants?)\b",
+    r"\b(?:moving forward|proceeding|proceed) with other (?:candidates?|applicants?)\b",
     r"\byou were not selected\b",
     r"\bnot selected for (?:the |this )?(?:role|position|job|application)\b",
     r"\bnot (?:be )?moving forward with your (?:application|candidacy)\b",
     r"\b(?:will not|won't|wont) be proceeding with your application\b",
     r"\bapplication (?:was|has been) (?:unsuccessful|rejected|declined)\b",
-    r"\b(?:have )?decided to (?:pursue|go with|move forward with) "
-    r"(?:other|another) (?:candidates|applicants)\b",
-    r"\b(?:chosen|chose) (?:to )?(?:move forward with|pursue) "
-    r"(?:another|other) (?:candidates|applicants)\b",
+    r"\b(?:have )?decided to (?:pursue|go with|move forward with|proceed with) "
+    r"(?:other|another) (?:candidates?|applicants?)\b",
+    r"\b(?:chosen|chose) (?:to )?(?:move forward with|pursue|proceed with) "
+    r"(?:another|other) (?:candidates?|applicants?)\b",
     r"\bthe position you applied for has been filled\b",
     r"\bunfortunately\b.{0,80}\bnot (?:be )?moving forward\b",
     r"\b(?:will not|won't|wont) be moving forward\b",
