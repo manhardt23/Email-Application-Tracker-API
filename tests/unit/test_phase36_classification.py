@@ -5,6 +5,7 @@ from datetime import datetime
 import pytest
 
 from app.db.models import Application, Company, Email, EmailAnalysis
+from app.email_client.application_signals import infer_stage
 from app.email_client.quick_filter import quick_filter
 from app.llm.base import EmailClassification
 from app.llm.errors import LLMProviderError, LLMResponseError
@@ -74,6 +75,19 @@ REAL_APPLICATIONS = [
         "talent@acme.com",
         "Role update",
         "Unfortunately you were not selected for the role.",
+        "rejected",
+    ),
+    (
+        "noreply@myworkday.com",
+        "Application Update",
+        "Your application was not successful.",
+        "rejected",
+    ),
+    (
+        "jobs@acme.com",
+        "Thank you",
+        "Thank you for your interest in the Software Engineer role. "
+        "Your application was not successful.",
         "rejected",
     ),
     (
@@ -191,6 +205,11 @@ NOT_APPLICATIONS = [
         "Closed role",
         "This position has been filled. Similar jobs you might like are below.",
     ),
+    (
+        "billing@example.com",
+        "Payment failed",
+        "Your payment was not successful. Please update your card.",
+    ),
 ]
 
 
@@ -249,6 +268,37 @@ class TestReconcileFalseNegatives:
         assert email.stage == "rejected"
         assert email.is_application is True
         assert classifier.calls == 1
+
+    def test_not_successful_rejection_is_kept(self):
+        samples = (
+            (
+                "noreply@myworkday.com",
+                "Application Update",
+                "Your application was not successful.",
+            ),
+            (
+                "jobs@acme.com",
+                "Thank you",
+                "Thank you for your interest in the Software Engineer role. "
+                "Your application was not successful.",
+            ),
+        )
+        for sender, subject, body in samples:
+            assert infer_stage(subject, body) == "rejected", body
+            email = EmailData(
+                message_id="<not-successful@acme.com>",
+                uid="not-successful",
+                sender=sender,
+                subject=subject,
+                date=None,
+                body=body,
+            )
+            classifier = _ScriptedClassifier(
+                EmailClassification(is_application=False, stage=None, confidence="high")
+            )
+            assert email.classify(classifier) is True
+            assert email.stage == "rejected"
+            assert email.is_application is True
 
     def test_model_no_does_not_drop_an_interview_or_offer(self):
         interview = EmailData(

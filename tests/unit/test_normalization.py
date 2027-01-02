@@ -92,8 +92,12 @@ class TestNormalizeClassification:
         interview = normalize_classification(
             {"is_application": True, "stage": "Interview Scheduled", "confidence": "high"}
         )
+        not_successful = normalize_classification(
+            {"is_application": True, "stage": "not successful", "confidence": "high"}
+        )
         assert rejected.stage == "rejected"
         assert interview.stage == "interview"
+        assert not_successful.stage == "rejected"
 
     def test_null_string_company_and_position_become_none(self):
         result = normalize_classification(

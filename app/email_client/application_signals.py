@@ -191,6 +191,7 @@ _REJECT_ALWAYS = (
     r"\bnot (?:be )?moving forward with your (?:application|candidacy)\b",
     r"\b(?:will not|won't|wont) be proceeding with your application\b",
     r"\bapplication (?:was|has been) (?:unsuccessful|rejected|declined)\b",
+    r"\b(?:application|candidacy) (?:was|is|has been) not successful\b",
     r"\b(?:have )?decided to (?:pursue|go with|move forward with) "
     r"(?:other|another) (?:candidates|applicants)\b",
     r"\b(?:chosen|chose) (?:to )?(?:move forward with|pursue) "
@@ -207,6 +208,7 @@ _REJECT_WITH_CONTEXT = (
     r"\b(?:will not|won't|wont) be (?:proceeding|progressing)\b",
     r"\bdecid(?:ed|ing) not to (?:move forward|proceed|continue)\b",
     r"\bnot selected\b",
+    r"\bnot successful\b",
     r"\bno longer (?:being )?considered\b",
     r"\bposition has been filled\b",
     r"\bafter careful (?:consideration|review)\b.{0,80}\b(?:not|unable|decline|regret)\b",
